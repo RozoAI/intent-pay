@@ -198,9 +198,9 @@ Any changes will be reflected on the Pay button in the example app.
 
 ## Contracts
 
-Daimo Pay is noncustodial and runs on open-source, audited contracts. See [`packages/contract`](https://github.com/RozoAI/intent-pay/tree/master/packages/contract).
+[`packages/contract`](https://github.com/RozoAI/intent-pay/tree/master/packages/contract) contains the contracts inherited from the upstream Daimo Pay project. The audit below covers the upstream Daimo Pay contracts, not Rozo's payment routing; for how Rozo handles funds in transit, see the [Rozo overview](https://docs.rozo.ai/start/overview#settlement-and-custody).
 
-Audits:
+Audits of upstream Daimo Pay:
 
 - [Nethermind, 2025 Apr](https://github.com/user-attachments/files/20544714/NM-0500-Daimo-Pay-final-report.pdf)
 
