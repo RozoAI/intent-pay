@@ -85,7 +85,7 @@ Then drop a `<RozoPayButton appId="rozoSandbox" ... />` (snippet above) anywhere
 
 ### Native source tokens (ETH / BNB / POL / SOL, Beta)
 
-Native gas tokens are **payment sources**, not native destination payouts. They are Beta and require enablement: your merchant `appId` must have that source chain's native asset enabled by Rozo (`ETH@1`, `ETH@8453`, `ETH@42161`, `BNB@56`, `POL@137`, `SOL@900`); an unsupported or unavailable route stays hidden. A native option also needs a nonzero wallet balance and a usable price. The deposit-address picker asks for the same merchant `appId` independently of wallet options.
+Native gas tokens are **payment sources**, not native destination payouts. They are Beta and invite-only: your merchant `appId` must have that source chain's native asset enabled by Rozo (`ETH@1`, `ETH@8453`, `ETH@42161`, `BNB@56`, `POL@137`, `SOL@900`); an unsupported or unavailable route stays hidden. A native option also needs a nonzero wallet balance and a usable price. The deposit-address picker asks for the same merchant `appId` independently of wallet options.
 
 `preferredTokens` is a hard allowlist: if you supply only USDC/USDT, native sources will not show even when available. Omit it to use SDK defaults, or include native source tokens explicitly:
 
@@ -108,7 +108,7 @@ import { baseETH, baseUSDC, solanaSOL } from "@rozoai/intent-common";
 
 - 🌱 Cross-chain payments with the tokens and chains listed below.
 - 💡 Single transaction, no multiple wallet steps.
-- ⚡️ Permissionless — we never hold funds.
+- 🔑 No private keys shared: users pay from their own wallet.
 - 💱 Works with major wallets and exchanges.
 - 💨 Integrate in minutes, minimal code required.
 
@@ -126,24 +126,24 @@ import { baseETH, baseUSDC, solanaSOL } from "@rozoai/intent-common";
 
 ### Supported chains and tokens
 
-As of 2026-12-02. This matches the [Intent Pay SDK matrix on docs.rozo.ai](https://docs.rozo.ai/integration/rozointentpay#supported-chains-and-tokens). The live list is `GET https://intentapiv4.rozo.ai/functions/v1/payment-api/payments/supported`; confirm a specific pair with a dryrun quote.
+Status labels (GA, Beta, Invite-only) are defined in the [Rozo overview](https://docs.rozo.ai/start/overview#status-labels); Beta and invite-only routes may differ from GA routes in fees, limits, settlement timing or availability, and can change. As of 2026-12-02. This matches the [Intent Pay SDK matrix on docs.rozo.ai](https://docs.rozo.ai/integration/rozointentpay#supported-chains-and-tokens). The live list is `GET https://intentapiv4.rozo.ai/functions/v1/payment-api/payments/supported`; confirm a specific pair with a dryrun quote.
 
 | Pay-in asset | Pay-in chains (chain ID) | Settlement asset and chains | Status |
 | --- | --- | --- | --- |
-| USDC | Ethereum (`1`), Arbitrum (`42161`), Base (`8453`), BNB Chain (`56`), Polygon (`137`), Solana (`900`), Stellar (`1500`), HyperEVM (`999`) | USDC on any settlement chain below | Generally available |
+| USDC | Ethereum (`1`), Arbitrum (`42161`), Base (`8453`), BNB Chain (`56`), Polygon (`137`), Solana (`900`), Stellar (`1500`), HyperEVM (`999`) | USDC on any settlement chain below | GA |
 | USDC | Ethereum, Arbitrum, Base, BNB Chain, Polygon, Solana, Stellar | USDT0 on Stellar | Beta, up to 10,000 USD per order |
-| USDT | Ethereum (`1`), Arbitrum (`42161`), BNB Chain (`56`), Polygon (`137`), Solana (`900`) | USDC on any settlement chain below | Generally available |
+| USDT | Ethereum (`1`), Arbitrum (`42161`), BNB Chain (`56`), Polygon (`137`), Solana (`900`) | USDC on any settlement chain below | GA |
 | USDT | Ethereum, Arbitrum, BNB Chain, Polygon, Solana | USDT0 on Stellar | Beta, up to 10,000 USD per order |
 | EURC | Base (`8453`), Stellar (`1500`) | EURC on Base or Stellar only | Available on EURC routes |
 | USDT0 | Stellar (`1500`) | USDC on Stellar, Base or Solana | Beta, up to 10,000 USD per order |
-| ETH | Ethereum (`1`), Base (`8453`), Arbitrum (`42161`) | USDC | Beta, requires enablement |
-| BNB | BNB Chain (`56`) | USDC | Beta, requires enablement |
-| SOL | Solana (`900`) | USDC | Beta, requires enablement |
-| POL | Polygon (`137`) | USDC | Beta, requires enablement |
+| ETH | Ethereum (`1`), Base (`8453`), Arbitrum (`42161`) | USDC | Beta, invite-only |
+| BNB | BNB Chain (`56`) | USDC | Beta, invite-only |
+| SOL | Solana (`900`) | USDC | Beta, invite-only |
+| POL | Polygon (`137`) | USDC | Beta, invite-only |
 
 | Settlement asset | Chains (chain ID) | Status |
 | --- | --- | --- |
-| USDC | Ethereum (`1`), Arbitrum (`42161`), Base (`8453`), BNB Chain (`56`), Polygon (`137`), Solana (`900`), Stellar (`1500`), HyperEVM (`999`) | Generally available |
+| USDC | Ethereum (`1`), Arbitrum (`42161`), Base (`8453`), BNB Chain (`56`), Polygon (`137`), Solana (`900`), Stellar (`1500`), HyperEVM (`999`) | GA |
 | EURC | Base (`8453`), Stellar (`1500`) | Available on EURC routes. Only an EURC pay-in settles to EURC. |
 | USDT0 | Stellar (`1500`) | Beta. The receiver needs a trustline to the USDT0 issuer. |
 
