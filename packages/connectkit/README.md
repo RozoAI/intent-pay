@@ -147,7 +147,7 @@ Status labels (GA, Beta, Invite-only) are defined in the [Rozo overview](https:/
 | EURC | Base (`8453`), Stellar (`1500`) | Available on EURC routes. Only an EURC pay-in settles to EURC. |
 | USDT0 | Stellar (`1500`) | Beta. The receiver needs a trustline to the USDT0 issuer. |
 
-USDT is a pay-in asset only; USDT settlement is a private beta and is not offered in this SDK. Other assets Rozo accepts, such as BTC, USDT on TRON or TON, and ZEC, are offered through Rozo Checkout or dedicated API routes, not through this SDK. See [Accepted cryptocurrencies](https://docs.rozo.ai/start/accepted-currencies).
+USDT is a pay-in asset only; USDT settlement is a private beta and is not offered in this SDK. Other assets Rozo accepts, such as BTC (over Lightning, GA, and on-chain Bitcoin, Beta, both at [checkout.rozo.ai/btc](https://checkout.rozo.ai/btc)), USDT on TRON or TON, and ZEC, are offered through Rozo Checkout or dedicated API routes, not through this SDK. See [Accepted cryptocurrencies](https://docs.rozo.ai/start/accepted-currencies).
 
 ## Documentation
 
