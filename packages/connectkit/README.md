@@ -1,7 +1,7 @@
 # Intent Pay
 
-Rozo Intent Pay enables seamless crypto payments for your app.
-Onboard users from any chain, any coin into your app with one click and maximize your conversion.
+Rozo Intent Pay is a React SDK for accepting stablecoin payments in your app.
+Users pay from a wallet on a supported chain, and you receive the asset and chain you choose. See [Supported chains and tokens](#supported-chains-and-tokens).
 
 ## Quickstart — Get your `appId` and run a payment
 
@@ -83,9 +83,9 @@ Then drop a `<RozoPayButton appId="rozoSandbox" ... />` (snippet above) anywhere
 
 > **Result truth lives on the backend.** Treat `onPaymentCompleted` as a UI hint and confirm settlement server-side (webhook or `getPayment`) before fulfilling.
 
-### Native source tokens (ETH / BNB / POL / SOL / XLM)
+### Native source tokens (ETH / BNB / POL / SOL, Beta)
 
-Native gas tokens are **payment sources**, not native destination payouts. Your merchant `appId` must have that source chain's native asset enabled by Rozo (`ETH@8453`, `BNB@56`, `POL@137`, `SOL@900`); an unsupported or unavailable route stays hidden. XLM uses a separate backend policy. A native option also needs a nonzero wallet balance and a usable price. The deposit-address picker asks for the same merchant `appId` independently of wallet options.
+Native gas tokens are **payment sources**, not native destination payouts. They are Beta and invite-only: your merchant `appId` must have that source chain's native asset enabled by Rozo (`ETH@1`, `ETH@8453`, `ETH@42161`, `BNB@56`, `POL@137`, `SOL@900`); an unsupported or unavailable route stays hidden. A native option also needs a nonzero wallet balance and a usable price. The deposit-address picker asks for the same merchant `appId` independently of wallet options.
 
 `preferredTokens` is a hard allowlist: if you supply only USDC/USDT, native sources will not show even when available. Omit it to use SDK defaults, or include native source tokens explicitly:
 
@@ -106,9 +106,9 @@ import { baseETH, baseUSDC, solanaSOL } from "@rozoai/intent-common";
 
 ## Features
 
-- 🌱 Cross-chain payments from 1000+ tokens in under 1 minute.
-- 💡 Single transaction — no multiple wallet steps.
-- ⚡️ Permissionless — we never hold funds.
+- 🌱 Cross-chain payments with the tokens and chains listed below.
+- 💡 Single transaction, no multiple wallet steps.
+- 🔑 No private keys shared: users pay from their own wallet.
 - 💱 Works with major wallets and exchanges.
 - 💨 Integrate in minutes, minimal code required.
 
@@ -124,9 +124,30 @@ import { baseETH, baseUSDC, solanaSOL } from "@rozoai/intent-common";
 
 **Mobile Wallets:** All above wallets with mobile app support and deep-linking
 
-### Supported Chains
+### Supported chains and tokens
 
-For a complete list of supported tokens and chains, see the [Supported Tokens and Chains documentation](https://docs.rozo.ai/integration/api-doc/supported-tokens-and-chains).
+Status labels (GA, Beta, Invite-only) are defined in the [Rozo overview](https://docs.rozo.ai/start/overview#status-labels); Beta and invite-only routes may differ from GA routes in fees, limits, settlement timing or availability, and can change. As of 2026-12-02. This matches the [Intent Pay SDK matrix on docs.rozo.ai](https://docs.rozo.ai/integration/rozointentpay#supported-chains-and-tokens). The live list is `GET https://intentapiv4.rozo.ai/functions/v1/payment-api/payments/supported`; confirm a specific pair with a dryrun quote.
+
+| Pay-in asset | Pay-in chains (chain ID) | Settlement asset and chains | Status |
+| --- | --- | --- | --- |
+| USDC | Ethereum (`1`), Arbitrum (`42161`), Base (`8453`), BNB Chain (`56`), Polygon (`137`), Solana (`900`), Stellar (`1500`), HyperEVM (`999`) | USDC on any settlement chain below | GA |
+| USDC | Ethereum, Arbitrum, Base, BNB Chain, Polygon, Solana, Stellar | USDT0 on Stellar | Beta, up to 10,000 USD per order |
+| USDT | Ethereum (`1`), Arbitrum (`42161`), BNB Chain (`56`), Polygon (`137`), Solana (`900`) | USDC on any settlement chain below | GA |
+| USDT | Ethereum, Arbitrum, BNB Chain, Polygon, Solana | USDT0 on Stellar | Beta, up to 10,000 USD per order |
+| EURC | Base (`8453`), Stellar (`1500`) | EURC on Base or Stellar only | Available on EURC routes |
+| USDT0 | Stellar (`1500`) | USDC on Stellar, Base or Solana | Beta, up to 10,000 USD per order |
+| ETH | Ethereum (`1`), Base (`8453`), Arbitrum (`42161`) | USDC | Beta, invite-only |
+| BNB | BNB Chain (`56`) | USDC | Beta, invite-only |
+| SOL | Solana (`900`) | USDC | Beta, invite-only |
+| POL | Polygon (`137`) | USDC | Beta, invite-only |
+
+| Settlement asset | Chains (chain ID) | Status |
+| --- | --- | --- |
+| USDC | Ethereum (`1`), Arbitrum (`42161`), Base (`8453`), BNB Chain (`56`), Polygon (`137`), Solana (`900`), Stellar (`1500`), HyperEVM (`999`) | GA |
+| EURC | Base (`8453`), Stellar (`1500`) | Available on EURC routes. Only an EURC pay-in settles to EURC. |
+| USDT0 | Stellar (`1500`) | Beta. The receiver needs a trustline to the USDT0 issuer. |
+
+USDT is a pay-in asset only; USDT settlement is a private beta and is not offered in this SDK. Other assets Rozo accepts, such as BTC (over Lightning, GA, and on-chain Bitcoin, Beta, both at [checkout.rozo.ai/btc](https://checkout.rozo.ai/btc)), USDT on TRON or TON, and ZEC, are offered through Rozo Checkout or dedicated API routes, not through this SDK. See [Accepted cryptocurrencies](https://docs.rozo.ai/start/accepted-currencies).
 
 ## Documentation
 
@@ -177,9 +198,9 @@ Any changes will be reflected on the Pay button in the example app.
 
 ## Contracts
 
-Daimo Pay is noncustodial and runs on open-source, audited contracts. See [`packages/contract`](https://github.com/RozoAI/intent-pay/tree/master/packages/contract).
+[`packages/contract`](https://github.com/RozoAI/intent-pay/tree/master/packages/contract) contains the contracts inherited from the upstream Daimo Pay project. The audit below covers the upstream Daimo Pay contracts, not Rozo's payment routing; for how Rozo handles funds in transit, see the [Rozo overview](https://docs.rozo.ai/start/overview#settlement-and-custody).
 
-Audits:
+Audits of upstream Daimo Pay:
 
 - [Nethermind, 2025 Apr](https://github.com/user-attachments/files/20544714/NM-0500-Daimo-Pay-final-report.pdf)
 
