@@ -109,7 +109,7 @@ const PayWithStellarToken: React.FC = () => {
     releasePaymentAttempt,
     clearPaymentAttempt,
     setWalletPaymentState,
-    dispatchToWallet,
+    bindWalletDispatch,
   } = paymentState;
   const {
     store,
@@ -678,6 +678,8 @@ const PayWithStellarToken: React.FC = () => {
   };
 
   const handleSubmitTx = async () => {
+    // Fixes this payment and its dispatch hooks for the whole submit.
+    const dispatchToWallet = bindWalletDispatch();
     const attemptId = paymentAttemptIdRef.current;
     if (signedTx && stellarServer && stellarKit && attemptId) {
       const currentState = store.getState();

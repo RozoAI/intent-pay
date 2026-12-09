@@ -3,7 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createWalletDispatchGuard,
   createWalletDispatchRegistry,
+  bindWalletDispatch,
   dispatchToWallet,
+  WalletDispatchSettledError,
+  WalletDispatchStaleError,
   WalletDispatchUnboundError,
   isExplicitUserRejection,
   WalletDispatchBusyError,
@@ -389,6 +392,148 @@ describe("createWalletDispatchRegistry (hooks bound to the payment)", () => {
     expect(reg.resolve("pay_a")).toBeInstanceOf(WalletDispatchUnboundError);
     cleanup();
     expect(reg.resolve(undefined)).toBeUndefined();
+  });
+});
+
+describe("bindWalletDispatch (payment captured at the start of the flow)", () => {
+  it("A replaced by hook-less B while A's transaction is built: A never reaches the wallet", async () => {
+    const reg = createWalletDispatchRegistry();
+    const a = recordingHooks();
+    reg.register("pay_a", { current: a.hooks });
+    let current: string | undefined = "pay_a";
+    const guard = createWalletDispatchGuard();
+    // Pay flow for A starts and binds.
+    const dispatchA = bindWalletDispatch(reg, guard, () => current);
+    // ...async build...; the page switches to payment B, which has no hooks.
+    current = "pay_b";
+    const wallet = fakeWallet(async () => HASH);
+    await expect(
+      dispatchA({ ...ctx, paymentId: "pay_a" }, wallet.send, { hashOf: (h) => h }),
+    ).rejects.toBeInstanceOf(WalletDispatchStaleError);
+    expect(wallet.requests).toHaveLength(0);
+    expect(a.order).toEqual([]);
+    expect(guard.isBusy()).toBe(false);
+  });
+
+  it("A replaced while A's beforeWalletDispatch runs: no wallet request, reported as nothing sent", async () => {
+    const reg = createWalletDispatchRegistry();
+    const gate = deferred<void>();
+    const a = recordingHooks(() => gate.promise);
+    reg.register("pay_a", { current: a.hooks });
+    let current: string | undefined = "pay_a";
+    const guard = createWalletDispatchGuard();
+    const dispatchA = bindWalletDispatch(reg, guard, () => current);
+    const wallet = fakeWallet(async () => HASH);
+    const p = dispatchA(ctx, wallet.send, { hashOf: (h) => h, rejectable: true });
+    await new Promise((r) => setTimeout(r, 0));
+    current = "pay_b";
+    gate.resolve();
+    await expect(p).rejects.toBeInstanceOf(WalletDispatchStaleError);
+    expect(wallet.requests).toHaveLength(0);
+    expect(a.results).toHaveLength(1);
+    expect(a.results[0]?.outcome).toBe("rejected");
+    expect(guard.isBusy()).toBe(false);
+  });
+
+  it("A's captured hooks are used even if the registry entry changes after binding", async () => {
+    const reg = createWalletDispatchRegistry();
+    const a = recordingHooks();
+    const cleanup = reg.register("pay_a", { current: a.hooks });
+    const dispatchA = bindWalletDispatch(reg, createWalletDispatchGuard(), () => "pay_a");
+    cleanup();
+    const wallet = fakeWallet(async () => HASH);
+    await expect(dispatchA(ctx, wallet.send, { hashOf: (h) => h })).resolves.toBe(HASH);
+    expect(a.order).toEqual(["before", "result:submitted"]);
+    expect(wallet.requests).toHaveLength(1);
+  });
+
+  it("a payment without hooks is unchanged: same promise, no stale check", async () => {
+    const reg = createWalletDispatchRegistry();
+    let current: string | undefined = "pay_x";
+    const dispatchX = bindWalletDispatch(reg, createWalletDispatchGuard(), () => current);
+    current = "pay_y";
+    const sent = Promise.resolve(HASH);
+    expect(dispatchX(ctx, () => sent, { hashOf: (h) => h })).toBe(sent);
+  });
+
+  it("a payment that registered hooks which are gone fails closed at bind", async () => {
+    const reg = createWalletDispatchRegistry();
+    reg.register("pay_a", { current: recordingHooks().hooks })();
+    const dispatchA = bindWalletDispatch(reg, createWalletDispatchGuard(), () => "pay_a");
+    const wallet = fakeWallet(async () => HASH);
+    await expect(dispatchA(ctx, wallet.send, { hashOf: (h) => h })).rejects.toBeInstanceOf(
+      WalletDispatchUnboundError,
+    );
+    expect(wallet.requests).toHaveLength(0);
+  });
+});
+
+describe("hash found while beforeWalletDispatch runs", () => {
+  it("the wallet is never asked; the hash is reported once after the hook; the guard is released", async () => {
+    const gate = deferred<void>();
+    const { hooks, results } = recordingHooks(() => gate.promise);
+    const guard = createWalletDispatchGuard();
+    const wallet = fakeWallet(() => new Promise<string>(() => {}));
+    let report: ((r: WalletDispatchResult) => void) | undefined;
+    const p = dispatchToWallet(hooks, guard, ctx, wallet.send, {
+      hashOf: (h) => h,
+      onReporter: (r) => {
+        report = r;
+      },
+    });
+    // Reporter is available before the hook settles.
+    expect(report).toBeDefined();
+    report?.({ outcome: "submitted", txHash: HASH });
+    // Paid: the guard is released at once.
+    expect(guard.isBusy()).toBe(false);
+    expect(results).toEqual([]);
+    gate.resolve();
+    const err = await p.catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(WalletDispatchSettledError);
+    expect((err as WalletDispatchSettledError).txHash).toBe(HASH);
+    expect(wallet.requests).toHaveLength(0);
+    expect(results).toEqual([{ outcome: "submitted", txHash: HASH }]);
+    // A second report is ignored.
+    report?.({ outcome: "unknown" });
+    expect(results).toHaveLength(1);
+  });
+
+  it("found during the hook, then the hook refuses: no wallet request, nothing reported", async () => {
+    const gate = deferred<void>();
+    const { hooks, results } = recordingHooks(() => gate.promise);
+    const guard = createWalletDispatchGuard();
+    const wallet = fakeWallet(async () => HASH);
+    let report: ((r: WalletDispatchResult) => void) | undefined;
+    const p = dispatchToWallet(hooks, guard, ctx, wallet.send, {
+      hashOf: (h) => h,
+      onReporter: (r) => {
+        report = r;
+      },
+    });
+    report?.({ outcome: "submitted", txHash: HASH });
+    gate.reject(new Error("refused"));
+    await expect(p).rejects.toThrow("refused");
+    expect(wallet.requests).toHaveLength(0);
+    expect(results).toEqual([]);
+    expect(guard.isBusy()).toBe(false);
+  });
+
+  it("found after the wallet was asked: reported once, the guard released (path unchanged)", async () => {
+    const { hooks, results } = recordingHooks();
+    const guard = createWalletDispatchGuard();
+    const wallet = fakeWallet(() => new Promise<string>(() => {}));
+    let report: ((r: WalletDispatchResult) => void) | undefined;
+    void dispatchToWallet(hooks, guard, ctx, wallet.send, {
+      hashOf: (h) => h,
+      onReporter: (r) => {
+        report = r;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(wallet.requests).toHaveLength(1);
+    report?.({ outcome: "submitted", txHash: HASH });
+    expect(results).toEqual([{ outcome: "submitted", txHash: HASH }]);
+    expect(guard.isBusy()).toBe(false);
   });
 });
 

@@ -129,9 +129,8 @@ import { waitForPaymentSourceTxHash } from "../payment/waitForPaymentSourceTxHas
 import {
   createWalletDispatchGuard,
   createWalletDispatchRegistry,
-  WalletDispatchUnboundError,
-  dispatchToWallet as runWalletDispatch,
-  type DispatchOptions,
+  bindWalletDispatch as bindDispatch,
+  type BoundWalletDispatch,
   type WalletDispatchContext,
   type WalletDispatchHooks,
   type WalletDispatchReporter,
@@ -298,19 +297,16 @@ export interface PaymentState {
 
   /// Opt-in wallet dispatch hooks (RozoPayButton beforeWalletDispatch /
   /// onWalletDispatchResult), bound to the payment (payId). Every wallet send
-  /// goes through dispatchToWallet, which resolves the hooks of the payment
-  /// being paid at dispatch time. Returns the cleanup.
+  /// goes through a dispatcher from bindWalletDispatch, taken at the start of
+  /// the pay flow: it captures that payment and its hooks, and makes no wallet
+  /// request if another payment replaced it meanwhile. Returns the cleanup.
   registerWalletDispatchHooks: (
     payId: string | null | undefined,
     hooks: { current: WalletDispatchHooks },
   ) => () => void;
   /// True when the payment being paid registered dispatch hooks.
   paymentHasWalletDispatchHooks: () => boolean;
-  dispatchToWallet: <T>(
-    ctx: WalletDispatchContext,
-    send: () => Promise<T>,
-    opts: DispatchOptions<T>,
-  ) => Promise<T>;
+  bindWalletDispatch: () => BoundWalletDispatch;
 
   // Wallet addresses for refresh coordination
   ethWalletAddress: string | undefined;
@@ -382,16 +378,14 @@ export function usePaymentState({
     () => walletDispatchRegistryRef.current.has(currentPayIdRef.current),
     [],
   );
-  const dispatchToWallet = <T,>(
-    ctx: WalletDispatchContext,
-    send: () => Promise<T>,
-    opts: DispatchOptions<T>,
-  ): Promise<T> => {
-    // Resolved once, at the start of this dispatch, for the payment it pays.
-    const hooks = walletDispatchRegistryRef.current.resolve(currentPayIdRef.current);
-    if (hooks instanceof WalletDispatchUnboundError) return Promise.reject(hooks);
-    return runWalletDispatch(hooks, walletDispatchGuardRef.current, ctx, send, opts);
-  };
+  // Taken at the start of each pay flow (before any await), so the payment and
+  // its hooks are fixed for that flow.
+  const bindWalletDispatch = (): BoundWalletDispatch =>
+    bindDispatch(
+      walletDispatchRegistryRef.current,
+      walletDispatchGuardRef.current,
+      () => currentPayIdRef.current,
+    );
 
   // Browser state.
   const [platform, setPlatform] = useState<PlatformType>();
@@ -1040,6 +1034,7 @@ export function usePaymentState({
     store: Store<PaymentState, PaymentEvent>,
     options?: { skipGasPrecheck?: boolean },
   ): Promise<{ txHash: Hex; success: boolean }> => {
+    const dispatchToWallet = bindWalletDispatch();
     assert(ethWalletAddress != null, `[PAY TOKEN] null ethWalletAddress when paying on ethereum`);
     assert(
       pay.paymentState === "preview" ||
@@ -1440,6 +1435,7 @@ export function usePaymentState({
   const payWithSolanaToken = async (
     walletPaymentOption: WalletPaymentOption,
   ): Promise<{ txHash: string; success: boolean }> => {
+    const dispatchToWallet = bindWalletDispatch();
     const inputToken = walletPaymentOption.required.token.token;
     const payerPublicKey = solanaWallet.publicKey;
     assert(payerPublicKey != null, "[PAY SOLANA] null payerPublicKey when paying on solana");
@@ -1519,6 +1515,7 @@ export function usePaymentState({
     },
     options?: { onSigned?: (txHash: string) => void },
   ): Promise<{ txHash: string; success: boolean }> => {
+    const dispatchToWallet = bindWalletDispatch();
     try {
       log?.("[PAY SOLANA] Starting Solana payment transaction", {
         ...rozoPayment,
@@ -2513,7 +2510,7 @@ export function usePaymentState({
     clearPaymentAttempt,
     registerWalletDispatchHooks,
     paymentHasWalletDispatchHooks,
-    dispatchToWallet,
+    bindWalletDispatch,
     ethWalletAddress,
     solanaPubKey,
     stellarPubKey,

@@ -87,6 +87,33 @@ export class WalletDispatchUnboundError extends Error {
   }
 }
 
+/**
+ * Thrown, with no wallet request made, when the payment this dispatch was
+ * started for is no longer the payment being paid (it was replaced while the
+ * transaction was being prepared). Reported as `rejected`: nothing was sent.
+ */
+export class WalletDispatchStaleError extends Error {
+  constructor() {
+    super("The payment changed before the wallet was asked. Nothing was sent.");
+    this.name = "WalletDispatchStaleError";
+  }
+}
+
+/**
+ * Thrown, with no wallet request made, when a transaction hash for this
+ * payment was found while `beforeWalletDispatch` was running: the payment is
+ * already paid, so the wallet is not asked. The hash is reported as
+ * `submitted`.
+ */
+export class WalletDispatchSettledError extends Error {
+  readonly txHash: string | undefined;
+  constructor(txHash: string | undefined) {
+    super("This payment was already sent. The wallet was not asked again.");
+    this.name = "WalletDispatchSettledError";
+    this.txHash = txHash;
+  }
+}
+
 type HooksRef = { current: WalletDispatchHooks };
 
 /**
@@ -203,6 +230,43 @@ export interface DispatchOptions<T> {
    * broadcast finishes) can report it first.
    */
   onReporter?: (report: WalletDispatchReporter) => void;
+  /**
+   * False once the payment this dispatch was started for is no longer the
+   * payment being paid. Checked after `beforeWalletDispatch`, immediately
+   * before the wallet request; false means no request is made.
+   */
+  stillCurrent?: () => boolean;
+}
+
+export type BoundWalletDispatch = <T>(
+  ctx: WalletDispatchContext,
+  send: () => Promise<T>,
+  opts: DispatchOptions<T>,
+) => Promise<T>;
+
+/**
+ * Bind wallet dispatches to the payment being paid now. Call it at the start
+ * of a pay flow, before any await: the payment id and its hooks are captured
+ * here and used through to the wallet request. If another payment replaces
+ * it meanwhile, a hooked dispatch makes no wallet request (stale). A payment
+ * without hooks keeps today's behaviour exactly.
+ */
+export function bindWalletDispatch(
+  registry: ReturnType<typeof createWalletDispatchRegistry>,
+  guard: WalletDispatchGuard,
+  currentPayId: () => string | null | undefined,
+): BoundWalletDispatch {
+  const payId = currentPayId();
+  const hooks = registry.resolve(payId);
+  return <T>(ctx: WalletDispatchContext, send: () => Promise<T>, opts: DispatchOptions<T>) => {
+    if (hooks instanceof WalletDispatchUnboundError) return Promise.reject(hooks);
+    if (!hooks?.beforeWalletDispatch && !hooks?.onWalletDispatchResult) {
+      return dispatchToWallet(hooks, guard, ctx, send, opts);
+    }
+    const stillCurrent = () => currentPayId() === payId;
+    if (!stillCurrent()) return Promise.reject(new WalletDispatchStaleError());
+    return dispatchToWallet(hooks, guard, ctx, send, { ...opts, stillCurrent });
+  };
 }
 
 /**
@@ -232,8 +296,22 @@ export function dispatchToWallet<T>(
   };
 
   let reported = false;
+  // While beforeWalletDispatch runs there is no granted dispatch to report
+  // to yet. A hash found then (the payment is already paid) is held: the
+  // guard is released at once, the wallet is never asked, and the hash is
+  // reported when the hook resolves. If the hook throws, nothing was granted
+  // and nothing is reported.
+  let beforeDone = !before;
+  let found: WalletDispatchResult | null = null;
   const report: WalletDispatchReporter = (result) => {
     if (reported) return;
+    if (!beforeDone) {
+      if (!found) {
+        found = result;
+        release();
+      }
+      return;
+    }
     reported = true;
     try {
       onResult?.(ctx, result);
@@ -270,7 +348,6 @@ export function dispatchToWallet<T>(
     );
 
   const start = (): Promise<T> => {
-    opts.onReporter?.(report);
     try {
       return observe(send());
     } catch (e) {
@@ -282,6 +359,8 @@ export function dispatchToWallet<T>(
   // click in the same tick sees the guard and never reaches the wallet.
   if (!guard.tryEnter()) return Promise.reject(new WalletDispatchBusyError());
   entered = true;
+  // Installed before the hook is awaited, so a hash found meanwhile is kept.
+  opts.onReporter?.(report);
 
   return (async () => {
     try {
@@ -289,6 +368,18 @@ export function dispatchToWallet<T>(
     } catch (e) {
       release();
       throw e;
+    } finally {
+      beforeDone = true;
+    }
+    if (found) {
+      const paid = found as WalletDispatchResult;
+      report(paid);
+      throw new WalletDispatchSettledError(paid.outcome === "submitted" ? paid.txHash : undefined);
+    }
+    if (opts.stillCurrent && !opts.stillCurrent()) {
+      const error = new WalletDispatchStaleError();
+      report({ outcome: "rejected", error });
+      throw error;
     }
     try {
       return await start();
