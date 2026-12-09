@@ -12,6 +12,7 @@ import { ReactElement } from "react";
 import { Address } from "viem";
 import { CustomTheme, Mode, Theme } from "../../types";
 import type { SuggestedSource } from "../../utils/suggestedSource";
+import type { WalletDispatchHooks } from "../../payment/walletDispatch";
 
 /** Chain-specific props for EVM chains (Base, Ethereum, Polygon) */
 type EvmChainProps = {
@@ -154,6 +155,13 @@ export type PayButtonPaymentProps =
        * and every other option stays visible and selectable.
        */
       suggestedSource?: SuggestedSource;
+      /**
+       * Offer only connected-wallet payment for this payment: hide deposit
+       * address (copyable address / QR) and exchange or payment-app options.
+       * For payments whose wallet requests are coordinated through
+       * `beforeWalletDispatch`. Default false (unchanged behaviour).
+       */
+      hideManualTransferOptions?: boolean;
     };
 
 type PayButtonCommonProps = PayButtonPaymentProps & {
@@ -184,6 +192,20 @@ type PayButtonCommonProps = PayButtonPaymentProps & {
   // redirectReturnUrl?: string;
   /** Optional configuration to show processing pay out loading when payment completed */
   showProcessingPayout?: boolean;
+  /**
+   * Awaited immediately before every wallet send request for this payment
+   * (EVM transfer, EIP-5792 batch, native send, Solana, Stellar). Throw or
+   * reject to stop: no wallet request is made and the modal shows the error.
+   * While it is in flight a second dispatch is refused (double click guard).
+   * Omit for the default behaviour.
+   */
+  beforeWalletDispatch?: WalletDispatchHooks["beforeWalletDispatch"];
+  /**
+   * Called once per wallet request that was handed to the wallet: `rejected`
+   * (explicit user rejection, EIP-1193 code 4001, nothing accepted),
+   * `submitted` with the tx hash, or `unknown` (anything else).
+   */
+  onWalletDispatchResult?: WalletDispatchHooks["onWalletDispatchResult"];
 };
 
 export type RozoPayButtonProps = PayButtonCommonProps & {

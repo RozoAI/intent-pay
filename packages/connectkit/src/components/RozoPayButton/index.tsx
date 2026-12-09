@@ -28,6 +28,7 @@ import {
   usePaymentEvents,
 } from "../../payment/paymentEventContext";
 import { PayParams } from "../../payment/paymentFsm";
+import type { WalletDispatchHooks } from "../../payment/walletDispatch";
 import { useAnalytics } from "../../provider/AnalyticsProvider";
 import { ResetContainer } from "../../styles";
 import { validateAddressForChainAsync } from "../../types/chainAddress";
@@ -348,10 +349,31 @@ function RozoPayButtonCustom(props: RozoPayButtonCustomProps): JSX.Element {
     return () => setOnClose(undefined);
   }, [props.onClose, setOnClose]);
 
+  // Opt-in wallet dispatch hooks. The ref always holds this render's
+  // callbacks; the modal this button opens uses them (registered in show()).
+  const walletDispatchHooksRef = useRef<WalletDispatchHooks>({});
+  walletDispatchHooksRef.current = {
+    beforeWalletDispatch: props.beforeWalletDispatch,
+    onWalletDispatchResult: props.onWalletDispatchResult,
+  };
+  const hasWalletDispatchHooks =
+    props.beforeWalletDispatch != null || props.onWalletDispatchResult != null;
+  const { setWalletDispatchHooks } = paymentState;
+  useEffect(() => {
+    if (!hasWalletDispatchHooks) return;
+    // Register on mount too, so a modal opened by the SDK itself for this
+    // payment still goes through the hooks.
+    setWalletDispatchHooks(walletDispatchHooksRef);
+    return () => setWalletDispatchHooks(null, walletDispatchHooksRef);
+  }, [hasWalletDispatchHooks, setWalletDispatchHooks]);
+
   // Functions to show and hide the modal
   const { children, closeOnSuccess, resetOnSuccess, connectedWalletOnly } =
     props;
   const show = useCallback(() => {
+    // The modal this button opens dispatches through this button's hooks
+    // (none registered when the button has none).
+    setWalletDispatchHooks(hasWalletDispatchHooks ? walletDispatchHooksRef : null);
     // Check for validation errors before showing payment
     if (validationErrorRef.current) {
       context.log(
@@ -378,7 +400,14 @@ function RozoPayButtonCustom(props: RozoPayButtonCustomProps): JSX.Element {
       connectedWalletOnly,
     };
     context.showPayment(modalOptions);
-  }, [connectedWalletOnly, closeOnSuccess, resetOnSuccess, context]);
+  }, [
+    connectedWalletOnly,
+    closeOnSuccess,
+    resetOnSuccess,
+    context,
+    hasWalletDispatchHooks,
+    setWalletDispatchHooks,
+  ]);
   const hide = useCallback(() => context.setOpen(false), [context]);
 
   // Type guard to check if order is hydrated

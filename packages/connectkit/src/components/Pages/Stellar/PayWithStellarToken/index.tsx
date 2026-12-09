@@ -109,6 +109,7 @@ const PayWithStellarToken: React.FC = () => {
     releasePaymentAttempt,
     clearPaymentAttempt,
     setWalletPaymentState,
+    dispatchToWallet,
   } = paymentState;
   const {
     store,
@@ -976,12 +977,32 @@ const PayWithStellarToken: React.FC = () => {
             recordedAt: Date.now(),
           });
         }
-        const signingPromise = stellarKit
-          .signTransaction(signedTx, {
-            address: stellarPublicKey,
-            networkPassphrase: Networks.PUBLIC,
-            submit: isWalletConnect,
-          })
+        const sentPayment = (
+          "innerTransaction" in sentTx ? sentTx.innerTransaction : sentTx
+        ).operations.find(
+          (op) => op.type === "payment",
+        ) as { destination?: string } | undefined;
+        const signingPromise = dispatchToWallet(
+          {
+            paymentId: activePaymentId ?? attemptId,
+            kind: "stellar",
+            chainId: rozoStellar.chainId,
+            payerAddress: stellarPublicKey ?? "",
+            token: selectedStellarTokenOption?.required.token.token ?? "",
+            recipient: sentPayment?.destination ?? "",
+            amount: String(selectedStellarTokenOption?.required.amount ?? ""),
+          },
+          () =>
+            stellarKit.signTransaction(signedTx, {
+              address: stellarPublicKey,
+              networkPassphrase: Networks.PUBLIC,
+              submit: isWalletConnect,
+            }),
+          // The tx hash does not depend on signatures: once the wallet
+          // signed (or signed and submitted) this transaction its hash is
+          // known. Report it; the broadcast outcome is resolved below.
+          { hashOf: () => sentTxHash },
+        )
           .catch((error: unknown) => {
             // The module only throws before the request is sent or on an
             // explicit user rejection: nothing was broadcast.
