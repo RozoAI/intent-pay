@@ -217,6 +217,30 @@ describe("dispatchToWallet with beforeWalletDispatch", () => {
     expect(results).toEqual([{ outcome: "submitted", txHash: HASH }]);
   });
 
+  it("a hash recovered while the wallet never answers releases the guard", async () => {
+    // External WalletConnect connectors can submit without ever resolving.
+    const { hooks, results } = recordingHooks();
+    const guard = createWalletDispatchGuard();
+    let report: ((r: WalletDispatchResult) => void) | undefined;
+    void dispatchToWallet(hooks, guard, ctx, () => new Promise<string>(() => {}), {
+      hashOf: (h) => h,
+      onReporter: (r) => {
+        report = r;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(guard.isBusy()).toBe(true);
+    report?.({ outcome: "submitted", txHash: HASH });
+    expect(results).toEqual([{ outcome: "submitted", txHash: HASH }]);
+    expect(guard.isBusy()).toBe(false);
+    // A later payment is not refused as busy.
+    const next = fakeWallet(async () => HASH);
+    await expect(
+      dispatchToWallet(hooks, guard, ctx, next.send, { hashOf: (h) => h }),
+    ).resolves.toBe(HASH);
+    expect(next.requests).toHaveLength(1);
+  });
+
   it("a synchronously throwing send is reported and the guard released", async () => {
     const { hooks, results } = recordingHooks();
     const guard = createWalletDispatchGuard();
@@ -267,12 +291,12 @@ describe("isExplicitUserRejection", () => {
   it("finds 4001 on cause or Solana adapter .error chains", () => {
     expect(isExplicitUserRejection({ code: 4001 })).toBe(true);
     expect(isExplicitUserRejection({ cause: { cause: { code: 4001 } } })).toBe(true);
-    expect(isExplicitUserRejection({ name: "WalletSignTransactionError", error: { code: 4001 } })).toBe(
-      true,
-    );
-    expect(isExplicitUserRejection({ name: "WalletSignTransactionError", message: "User rejected" })).toBe(
-      false,
-    );
+    expect(
+      isExplicitUserRejection({ name: "WalletSignTransactionError", error: { code: 4001 } }),
+    ).toBe(true);
+    expect(
+      isExplicitUserRejection({ name: "WalletSignTransactionError", message: "User rejected" }),
+    ).toBe(false);
     expect(isExplicitUserRejection(null)).toBe(false);
     expect(isExplicitUserRejection("4001")).toBe(false);
   });

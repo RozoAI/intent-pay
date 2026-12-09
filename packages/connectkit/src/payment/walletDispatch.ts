@@ -135,6 +135,16 @@ export function dispatchToWallet<T>(
   const onResult = hooks?.onWalletDispatchResult;
   if (!before && !onResult) return send();
 
+  // The guard is released once per dispatch: when the outcome is reported
+  // (including a hash learned another way while the wallet never answers,
+  // e.g. an external WalletConnect connector) or when the send settles.
+  let entered = false;
+  const release = () => {
+    if (!entered) return;
+    entered = false;
+    guard.exit();
+  };
+
   let reported = false;
   const report: WalletDispatchReporter = (result) => {
     if (reported) return;
@@ -144,6 +154,7 @@ export function dispatchToWallet<T>(
     } catch (e) {
       console.error("[WALLET DISPATCH] onWalletDispatchResult threw:", e);
     }
+    release();
   };
 
   const observe = (p: Promise<T>): Promise<T> =>
@@ -174,18 +185,19 @@ export function dispatchToWallet<T>(
   // Claimed synchronously, before any await: a second click in the same
   // tick sees the guard and never reaches the wallet.
   if (!guard.tryEnter()) return Promise.reject(new WalletDispatchBusyError());
+  entered = true;
 
   return (async () => {
     try {
       await before(ctx);
     } catch (e) {
-      guard.exit();
+      release();
       throw e;
     }
     try {
       return await start();
     } finally {
-      guard.exit();
+      release();
     }
   })();
 }
