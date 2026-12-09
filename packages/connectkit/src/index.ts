@@ -20,6 +20,7 @@ export type { SuggestedSource } from "./utils/suggestedSource";
 export {
   isExplicitUserRejection,
   WalletDispatchBusyError,
+  WalletDispatchUnboundError,
 } from "./payment/walletDispatch";
 export type {
   WalletDispatchContext,

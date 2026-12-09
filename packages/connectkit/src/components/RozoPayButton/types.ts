@@ -160,6 +160,14 @@ export type PayButtonPaymentProps =
        * address (copyable address / QR) and exchange or payment-app options.
        * For payments whose wallet requests are coordinated through
        * `beforeWalletDispatch`. Default false (unchanged behaviour).
+       *
+       * Mobile "open in wallet" hand-offs stay available: they open the
+       * Rozo checkout page (`/checkout?id=<payId>&appId=...`, no other flag)
+       * inside the wallet's browser, where these function hooks do not
+       * travel. That is safe only because the checkout page re-evaluates the
+       * lock itself from its own payment read. A merchant `customDeeplinkUrl`
+       * (which could send without that page) is ignored for payments with
+       * dispatch hooks.
        */
       hideManualTransferOptions?: boolean;
     };
@@ -197,6 +205,8 @@ type PayButtonCommonProps = PayButtonPaymentProps & {
    * (EVM transfer, EIP-5792 batch, native send, Solana, Stellar). Throw or
    * reject to stop: no wallet request is made and the modal shows the error.
    * While it is in flight a second dispatch is refused (double click guard).
+   * Bound to this button's `payId` (payId mode only); if the payment's hooks
+   * cannot be resolved when a dispatch starts, no wallet request is made.
    * Omit for the default behaviour.
    */
   beforeWalletDispatch?: WalletDispatchHooks["beforeWalletDispatch"];

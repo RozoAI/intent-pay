@@ -9,12 +9,17 @@
  *   send request for the payment. If it throws or rejects, no wallet request
  *   is made and the error propagates to the payment UI.
  * - `onWalletDispatchResult(ctx, result)` is called exactly once per dispatch
- *   that reached the wallet, with `rejected` (explicit user rejection, EIP-1193
- *   code 4001 on the error chain, before the wallet accepted anything),
- *   `submitted` with the transaction hash, or `unknown` (anything else).
- * - While a dispatch guarded by `beforeWalletDispatch` is in flight, a second
- *   dispatch in the same SDK instance is refused synchronously with
- *   `WalletDispatchBusyError` (double click guard).
+ *   that reached the wallet, with `rejected` (explicit EIP-1193 code 4001 on
+ *   a single injected EVM request, before the wallet accepted anything; see
+ *   `DispatchOptions.rejectable`), `submitted` with a transaction hash the
+ *   wallet confirmed it sent, or `unknown` (anything else, optionally with a
+ *   `candidateTxHash`).
+ * - While a dispatch with either hook is in flight, a second dispatch in the
+ *   same SDK instance is refused synchronously with `WalletDispatchBusyError`
+ *   (double click guard).
+ * - Hooks are bound to the payment (RozoPayButton `payId`). When a payment
+ *   registered hooks and they cannot be resolved at dispatch time, the
+ *   dispatch fails with `WalletDispatchUnboundError` and no wallet request.
  *
  * When no hook is provided, `dispatchToWallet` calls the send function
  * directly and returns its promise unchanged: no extra await, no guard.
@@ -51,7 +56,12 @@ export interface WalletDispatchContext {
 export type WalletDispatchResult =
   | { outcome: "rejected"; error: unknown }
   | { outcome: "submitted"; txHash: string }
-  | { outcome: "unknown"; error?: unknown };
+  | {
+      outcome: "unknown";
+      error?: unknown;
+      /** Hash the transaction would have, with no proof it was submitted. */
+      candidateTxHash?: string;
+    };
 
 export interface WalletDispatchHooks {
   beforeWalletDispatch?: (ctx: WalletDispatchContext) => Promise<void> | void;
@@ -65,6 +75,65 @@ export class WalletDispatchBusyError extends Error {
     this.name = "WalletDispatchBusyError";
   }
 }
+
+/**
+ * Thrown when the payment being paid registered dispatch hooks that cannot be
+ * resolved now (the button unmounted, or hooks were passed without a payId).
+ */
+export class WalletDispatchUnboundError extends Error {
+  constructor() {
+    super("This payment's wallet checks are not available. Reload the page and try again.");
+    this.name = "WalletDispatchUnboundError";
+  }
+}
+
+type HooksRef = { current: WalletDispatchHooks };
+
+/**
+ * Hooks per payment. A payment that ever registered hooks stays marked, so a
+ * dispatch for it without resolvable hooks fails closed instead of running
+ * unguarded.
+ */
+export function createWalletDispatchRegistry() {
+  const byPayId = new Map<string, HooksRef>();
+  const marked = new Set<string>();
+  let unboundButtons = 0;
+  return {
+    /** Registers hooks for a payment; returns the cleanup. */
+    register(payId: string | null | undefined, ref: HooksRef): () => void {
+      if (payId == null || payId === "") {
+        unboundButtons += 1;
+        return () => {
+          unboundButtons -= 1;
+        };
+      }
+      byPayId.set(payId, ref);
+      marked.add(payId);
+      return () => {
+        if (byPayId.get(payId) === ref) byPayId.delete(payId);
+      };
+    },
+    /**
+     * Hooks for the payment being paid, `undefined` for a payment that never
+     * registered any, or a WalletDispatchUnboundError to fail closed.
+     */
+    resolve(
+      payId: string | null | undefined,
+    ): WalletDispatchHooks | undefined | WalletDispatchUnboundError {
+      if (payId != null && payId !== "") {
+        const ref = byPayId.get(payId);
+        if (ref) return ref.current;
+        if (marked.has(payId)) return new WalletDispatchUnboundError();
+      }
+      return unboundButtons > 0 ? new WalletDispatchUnboundError() : undefined;
+    },
+    /** True when the payment registered hooks (resolvable or not). */
+    has(payId: string | null | undefined): boolean {
+      return (payId != null && marked.has(payId)) || unboundButtons > 0;
+    },
+  };
+}
+export type WalletDispatchRegistry = ReturnType<typeof createWalletDispatchRegistry>;
 
 export function createWalletDispatchGuard() {
   let busy = false;
@@ -85,17 +154,20 @@ export type WalletDispatchGuard = ReturnType<typeof createWalletDispatchGuard>;
 const USER_REJECTED_CODE = 4001;
 
 /**
- * True only when the error chain carries an explicit user rejection
- * (EIP-1193 code 4001, or viem's UserRejectedRequestError). Everything else,
- * including timeouts, disconnects and vague connector errors, is not.
+ * True only for an explicit EIP-1193 user rejection: numeric `code === 4001`
+ * on the error the send call raised, or on viem's documented `cause` chain
+ * (wagmi wraps the provider's error as ContractFunctionExecutionError ->
+ * TransactionExecutionError -> UserRejectedRequestError, and viem builds
+ * UserRejectedRequestError only from code 4001). A name alone, a string
+ * code, or a code found under any other property (`.error`, `.data`) does
+ * not count. Callers also require `rejectable` for the path.
  */
 export function isExplicitUserRejection(error: unknown): boolean {
   let cur: unknown = error;
   for (let depth = 0; depth < 8 && cur != null && typeof cur === "object"; depth++) {
-    const e = cur as { code?: unknown; name?: unknown; cause?: unknown; error?: unknown };
+    const e = cur as { code?: unknown; cause?: unknown };
     if (e.code === USER_REJECTED_CODE) return true;
-    if (e.name === "UserRejectedRequestError") return true;
-    cur = e.cause ?? e.error;
+    cur = e.cause;
   }
   return false;
 }
@@ -105,6 +177,20 @@ export type WalletDispatchReporter = (result: WalletDispatchResult) => void;
 export interface DispatchOptions<T> {
   /** Maps the send result to a tx hash; undefined means the outcome is unknown. */
   hashOf: (result: T) => string | undefined;
+  /**
+   * A tx hash known without proof the transaction was submitted (signed only,
+   * or a wallet that could not confirm its broadcast). Reported as
+   * `unknown` with `candidateTxHash`, never as `submitted`.
+   */
+  candidateHashOf?: (result: T) => string | undefined;
+  /**
+   * True only for a single wallet request whose failure can prove that
+   * nothing was sent: an injected EVM provider's `eth_sendTransaction` or
+   * `wallet_sendCalls` (before a bundle id). Composite sign-and-send calls,
+   * WalletConnect sessions, Solana and Stellar leave it false: every error is
+   * `unknown`.
+   */
+  rejectable?: boolean;
   /**
    * True once the wallet accepted the request (e.g. an EIP-5792 bundle id was
    * returned, or a Solana transaction was signed). A failure after that point
@@ -157,16 +243,28 @@ export function dispatchToWallet<T>(
     release();
   };
 
+  const unknown = (value: T | undefined, error?: unknown): WalletDispatchResult => {
+    const candidate = value === undefined ? undefined : opts.candidateHashOf?.(value);
+    return {
+      outcome: "unknown",
+      ...(error !== undefined ? { error } : {}),
+      ...(candidate ? { candidateTxHash: candidate } : {}),
+    };
+  };
+
   const observe = (p: Promise<T>): Promise<T> =>
     p.then(
       (value) => {
         const hash = opts.hashOf(value);
-        report(hash ? { outcome: "submitted", txHash: hash } : { outcome: "unknown" });
+        report(hash ? { outcome: "submitted", txHash: hash } : unknown(value));
         return value;
       },
       (error: unknown) => {
-        const rejected = !(opts.accepted?.() ?? false) && isExplicitUserRejection(error);
-        report(rejected ? { outcome: "rejected", error } : { outcome: "unknown", error });
+        const rejected =
+          opts.rejectable === true &&
+          !(opts.accepted?.() ?? false) &&
+          isExplicitUserRejection(error);
+        report(rejected ? { outcome: "rejected", error } : unknown(undefined, error));
         throw error;
       },
     );
@@ -180,16 +278,14 @@ export function dispatchToWallet<T>(
     }
   };
 
-  if (!before) return start();
-
-  // Claimed synchronously, before any await: a second click in the same
-  // tick sees the guard and never reaches the wallet.
+  // Claimed synchronously whenever a hook is set, before any await: a second
+  // click in the same tick sees the guard and never reaches the wallet.
   if (!guard.tryEnter()) return Promise.reject(new WalletDispatchBusyError());
   entered = true;
 
   return (async () => {
     try {
-      await before(ctx);
+      await before?.(ctx);
     } catch (e) {
       release();
       throw e;

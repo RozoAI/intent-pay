@@ -128,6 +128,8 @@ import {
 import { waitForPaymentSourceTxHash } from "../payment/waitForPaymentSourceTxHash";
 import {
   createWalletDispatchGuard,
+  createWalletDispatchRegistry,
+  WalletDispatchUnboundError,
   dispatchToWallet as runWalletDispatch,
   type DispatchOptions,
   type WalletDispatchContext,
@@ -295,12 +297,15 @@ export interface PaymentState {
   clearPaymentAttempt: () => void;
 
   /// Opt-in wallet dispatch hooks (RozoPayButton beforeWalletDispatch /
-  /// onWalletDispatchResult). The button that opens the modal registers a
-  /// ref to its latest hooks; every wallet send goes through dispatchToWallet.
-  setWalletDispatchHooks: (
-    hooks: { current: WalletDispatchHooks } | null,
-    onlyIfCurrent?: { current: WalletDispatchHooks },
-  ) => void;
+  /// onWalletDispatchResult), bound to the payment (payId). Every wallet send
+  /// goes through dispatchToWallet, which resolves the hooks of the payment
+  /// being paid at dispatch time. Returns the cleanup.
+  registerWalletDispatchHooks: (
+    payId: string | null | undefined,
+    hooks: { current: WalletDispatchHooks },
+  ) => () => void;
+  /// True when the payment being paid registered dispatch hooks.
+  paymentHasWalletDispatchHooks: () => boolean;
   dispatchToWallet: <T>(
     ctx: WalletDispatchContext,
     send: () => Promise<T>,
@@ -364,27 +369,29 @@ export function usePaymentState({
 
   // Opt-in wallet dispatch hooks; see payment/walletDispatch.ts. Without
   // registered hooks every send runs exactly as before.
-  const walletDispatchHooksRef = useRef<{ current: WalletDispatchHooks } | null>(null);
+  const walletDispatchRegistryRef = useRef(createWalletDispatchRegistry());
   const walletDispatchGuardRef = useRef(createWalletDispatchGuard());
-  const setWalletDispatchHooks = useCallback(
-    (hooks: { current: WalletDispatchHooks } | null, onlyIfCurrent?: { current: WalletDispatchHooks }) => {
-      if (onlyIfCurrent && walletDispatchHooksRef.current !== onlyIfCurrent) return;
-      walletDispatchHooksRef.current = hooks;
-    },
+  // The payId this state is paying, updated synchronously by setPayId.
+  const currentPayIdRef = useRef<string | undefined>(undefined);
+  const registerWalletDispatchHooks = useCallback(
+    (payId: string | null | undefined, hooks: { current: WalletDispatchHooks }) =>
+      walletDispatchRegistryRef.current.register(payId, hooks),
+    [],
+  );
+  const paymentHasWalletDispatchHooks = useCallback(
+    () => walletDispatchRegistryRef.current.has(currentPayIdRef.current),
     [],
   );
   const dispatchToWallet = <T,>(
     ctx: WalletDispatchContext,
     send: () => Promise<T>,
     opts: DispatchOptions<T>,
-  ): Promise<T> =>
-    runWalletDispatch(
-      walletDispatchHooksRef.current?.current,
-      walletDispatchGuardRef.current,
-      ctx,
-      send,
-      opts,
-    );
+  ): Promise<T> => {
+    // Resolved once, at the start of this dispatch, for the payment it pays.
+    const hooks = walletDispatchRegistryRef.current.resolve(currentPayIdRef.current);
+    if (hooks instanceof WalletDispatchUnboundError) return Promise.reject(hooks);
+    return runWalletDispatch(hooks, walletDispatchGuardRef.current, ctx, send, opts);
+  };
 
   // Browser state.
   const [platform, setPlatform] = useState<PlatformType>();
@@ -1217,6 +1224,10 @@ export function usePaymentState({
     // Execute transaction with optimized error handling
     let transactionRecoveredFromApi = false;
     let reportDispatch: WalletDispatchReporter | undefined;
+    // An explicit 4001 proves nothing was sent only for a single request to
+    // an injected provider; a WalletConnect session relays to another device
+    // (and may still broadcast), so its errors are always `unknown`.
+    const evmRejectable = ethConnector?.id !== "walletConnect";
     const dispatchCtx = (
       kind: WalletDispatchContext["kind"],
       amount: bigint,
@@ -1271,6 +1282,7 @@ export function usePaymentState({
             () => sendTransactionAsync({ to: recipient, value: paymentAmount }),
             {
               hashOf: (hash) => hash,
+              rejectable: evmRejectable,
               onReporter: (report) => {
                 reportDispatch = report;
               },
@@ -1336,6 +1348,7 @@ export function usePaymentState({
               {
                 hashOf: (hash) => hash,
                 accepted: () => bundleAccepted,
+                rejectable: evmRejectable,
                 onReporter: (report) => {
                   reportDispatch = report;
                 },
@@ -1361,6 +1374,7 @@ export function usePaymentState({
               }),
             {
               hashOf: (hash) => hash,
+              rejectable: evmRejectable,
               onReporter: (report) => {
                 reportDispatch = report;
               },
@@ -1676,9 +1690,12 @@ export function usePaymentState({
         const signed = await dispatchToWallet(
           solanaDispatchCtx,
           () => solanaWallet.signTransaction!(tx),
-          // A signed transaction carries its signature (the tx hash) before
-          // it is broadcast below; report it as submitted.
-          { hashOf: (s) => (s.signature ? bs58.encode(s.signature) : undefined) },
+          // Signed is not submitted: the broadcast below may never land. Report
+          // `unknown` carrying the signature as the candidate hash.
+          {
+            hashOf: () => undefined,
+            candidateHashOf: (s) => (s.signature ? bs58.encode(s.signature) : undefined),
+          },
         );
         if (!signed.signature) {
           throw new Error("Wallet returned an unsigned Solana transaction");
@@ -2158,6 +2175,9 @@ export function usePaymentState({
     amountUsd?: number;
     customDeeplink?: string;
   }) => {
+    // A merchant deeplink may send without the checkout page; a payment with
+    // dispatch hooks only ever opens the checkout page, which runs the lock.
+    if (paymentHasWalletDispatchHooks()) customDeeplink = undefined;
     const paymentState = pay.paymentState;
     let payId = "";
 
@@ -2239,6 +2259,7 @@ export function usePaymentState({
       setSenderAddress(undefined);
       setRoute(ROUTES.SELECT_METHOD);
 
+      currentPayIdRef.current = payId;
       setCurrentPayId(payId);
       try {
         await pay.setPayId(payId, { signal: request.signal });
@@ -2254,6 +2275,7 @@ export function usePaymentState({
     async (payParams: PayParams | undefined) => {
       if (!payParams || lockPayParams) return;
       assert(payParams != null, "[SET PAY PARAMS] payParams cannot be null");
+      currentPayIdRef.current = undefined;
 
       // Convert preferredSymbol to preferredTokens if needed
       const finalPreferredTokens = convertPreferredSymbolsToTokens(
@@ -2489,7 +2511,8 @@ export function usePaymentState({
     replacePaymentAttempt,
     releasePaymentAttempt,
     clearPaymentAttempt,
-    setWalletDispatchHooks,
+    registerWalletDispatchHooks,
+    paymentHasWalletDispatchHooks,
     dispatchToWallet,
     ethWalletAddress,
     solanaPubKey,

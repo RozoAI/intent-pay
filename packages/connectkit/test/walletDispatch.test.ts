@@ -2,7 +2,9 @@ import { UserRejectedRequestError } from "viem";
 import { describe, expect, it, vi } from "vitest";
 import {
   createWalletDispatchGuard,
+  createWalletDispatchRegistry,
   dispatchToWallet,
+  WalletDispatchUnboundError,
   isExplicitUserRejection,
   WalletDispatchBusyError,
   type WalletDispatchContext,
@@ -143,9 +145,56 @@ describe("dispatchToWallet with beforeWalletDispatch", () => {
     const rejection = Object.assign(new Error("User rejected the request."), { code: 4001 });
     const wallet = fakeWallet(() => Promise.reject(rejection));
     await expect(
-      dispatchToWallet(hooks, createWalletDispatchGuard(), ctx, wallet.send, { hashOf: (h) => h }),
+      dispatchToWallet(hooks, createWalletDispatchGuard(), ctx, wallet.send, {
+        hashOf: (h) => h,
+        rejectable: true,
+      }),
     ).rejects.toBe(rejection);
     expect(results).toEqual([{ outcome: "rejected", error: rejection }]);
+  });
+
+  it("a 4001 on a path that is not rejectable (WalletConnect, Solana, Stellar) is unknown", async () => {
+    const { hooks, results } = recordingHooks();
+    const rejection = Object.assign(new Error("User rejected the request."), { code: 4001 });
+    const wallet = fakeWallet(() => Promise.reject(rejection));
+    await expect(
+      dispatchToWallet(hooks, createWalletDispatchGuard(), ctx, wallet.send, { hashOf: (h) => h }),
+    ).rejects.toBe(rejection);
+    expect(results[0]?.outcome).toBe("unknown");
+  });
+
+  it("a rejection name without code 4001, or 4001 under .error, is unknown", async () => {
+    for (const error of [
+      Object.assign(new Error("rejected"), { name: "UserRejectedRequestError" }),
+      Object.assign(new Error("wrapped"), { error: { code: 4001 } }),
+      Object.assign(new Error("string code"), { code: "4001" }),
+    ]) {
+      const { hooks, results } = recordingHooks();
+      await expect(
+        dispatchToWallet(hooks, createWalletDispatchGuard(), ctx, () => Promise.reject(error), {
+          hashOf: (h: string) => h,
+          rejectable: true,
+        }),
+      ).rejects.toBe(error);
+      expect(results[0]?.outcome).toBe("unknown");
+    }
+  });
+
+  it("a confirmed-only path reports unknown with the candidate hash, never submitted", async () => {
+    const { hooks, results } = recordingHooks();
+    const guard = createWalletDispatchGuard();
+    await dispatchToWallet(
+      hooks,
+      guard,
+      ctx,
+      async () => ({ submitted: false, submissionStatus: "unknown" }),
+      {
+        hashOf: (r) => (r.submitted ? HASH : undefined),
+        candidateHashOf: () => HASH,
+      },
+    );
+    expect(results).toEqual([{ outcome: "unknown", candidateTxHash: HASH }]);
+    expect(guard.isBusy()).toBe(false);
   });
 
   it("viem-wrapped rejection (ContractFunctionExecutionError -> UserRejectedRequestError) is rejected", async () => {
@@ -154,7 +203,10 @@ describe("dispatchToWallet with beforeWalletDispatch", () => {
     const outer = Object.assign(new Error("The contract function reverted"), { cause: inner });
     const wallet = fakeWallet(() => Promise.reject(outer));
     await expect(
-      dispatchToWallet(hooks, createWalletDispatchGuard(), ctx, wallet.send, { hashOf: (h) => h }),
+      dispatchToWallet(hooks, createWalletDispatchGuard(), ctx, wallet.send, {
+        hashOf: (h) => h,
+        rejectable: true,
+      }),
     ).rejects.toBe(outer);
     expect(results[0]?.outcome).toBe("rejected");
   });
@@ -186,7 +238,7 @@ describe("dispatchToWallet with beforeWalletDispatch", () => {
           accepted = true; // wallet_sendCalls returned a bundle id
           throw rejection; // waitForCallsStatus failed
         },
-        { hashOf: (h: string) => h, accepted: () => accepted },
+        { hashOf: (h: string) => h, accepted: () => accepted, rejectable: true },
       ),
     ).rejects.toBe(rejection);
     expect(results[0]?.outcome).toBe("unknown");
@@ -277,23 +329,77 @@ describe("dispatchToWallet with beforeWalletDispatch", () => {
 });
 
 describe("onWalletDispatchResult only", () => {
-  it("reports without guarding", async () => {
+  it("takes the guard too: a second dispatch while one is open is refused", async () => {
     const results: WalletDispatchResult[] = [];
     const guard = createWalletDispatchGuard();
     const hooks: WalletDispatchHooks = { onWalletDispatchResult: (_c, r) => results.push(r) };
-    await dispatchToWallet(hooks, guard, ctx, async () => HASH, { hashOf: (h) => h });
+    const answer = deferred<string>();
+    const wallet = fakeWallet(() => answer.promise);
+    const first = dispatchToWallet(hooks, guard, ctx, wallet.send, { hashOf: (h) => h });
+    expect(guard.isBusy()).toBe(true);
+    await expect(
+      dispatchToWallet(hooks, guard, ctx, wallet.send, { hashOf: (h) => h }),
+    ).rejects.toBeInstanceOf(WalletDispatchBusyError);
+    answer.resolve(HASH);
+    await first;
     expect(guard.isBusy()).toBe(false);
+    expect(wallet.requests).toHaveLength(1);
     expect(results).toEqual([{ outcome: "submitted", txHash: HASH }]);
   });
 });
 
+describe("createWalletDispatchRegistry (hooks bound to the payment)", () => {
+  const ref = (tag: string) => ({
+    current: { beforeWalletDispatch: async () => void tag } as WalletDispatchHooks,
+  });
+
+  it("resolves the hooks of the payment being paid, never another button's", () => {
+    const reg = createWalletDispatchRegistry();
+    const a = ref("a");
+    const b = ref("b");
+    reg.register("pay_a", a);
+    reg.register("pay_b", b);
+    expect(reg.resolve("pay_a")).toBe(a.current);
+    expect(reg.resolve("pay_b")).toBe(b.current);
+    expect(reg.resolve("pay_other")).toBeUndefined();
+  });
+
+  it("a payment whose hooks unmounted fails closed instead of running unguarded", () => {
+    const reg = createWalletDispatchRegistry();
+    const cleanup = reg.register("pay_a", ref("a"));
+    cleanup();
+    expect(reg.resolve("pay_a")).toBeInstanceOf(WalletDispatchUnboundError);
+    expect(reg.has("pay_a")).toBe(true);
+  });
+
+  it("a later button's cleanup does not remove the current registration", () => {
+    const reg = createWalletDispatchRegistry();
+    const first = ref("first");
+    const second = ref("second");
+    const cleanupFirst = reg.register("pay_a", first);
+    reg.register("pay_a", second);
+    cleanupFirst();
+    expect(reg.resolve("pay_a")).toBe(second.current);
+  });
+
+  it("hooks without a payId cannot be bound: every dispatch fails closed while mounted", () => {
+    const reg = createWalletDispatchRegistry();
+    const cleanup = reg.register(undefined, ref("x"));
+    expect(reg.resolve(undefined)).toBeInstanceOf(WalletDispatchUnboundError);
+    expect(reg.resolve("pay_a")).toBeInstanceOf(WalletDispatchUnboundError);
+    cleanup();
+    expect(reg.resolve(undefined)).toBeUndefined();
+  });
+});
+
 describe("isExplicitUserRejection", () => {
-  it("finds 4001 on cause or Solana adapter .error chains", () => {
+  it("accepts numeric 4001 on the error or its cause chain only", () => {
     expect(isExplicitUserRejection({ code: 4001 })).toBe(true);
     expect(isExplicitUserRejection({ cause: { cause: { code: 4001 } } })).toBe(true);
     expect(
       isExplicitUserRejection({ name: "WalletSignTransactionError", error: { code: 4001 } }),
-    ).toBe(true);
+    ).toBe(false);
+    expect(isExplicitUserRejection({ name: "UserRejectedRequestError" })).toBe(false);
     expect(
       isExplicitUserRejection({ name: "WalletSignTransactionError", message: "User rejected" }),
     ).toBe(false);

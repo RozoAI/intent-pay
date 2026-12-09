@@ -349,8 +349,10 @@ function RozoPayButtonCustom(props: RozoPayButtonCustomProps): JSX.Element {
     return () => setOnClose(undefined);
   }, [props.onClose, setOnClose]);
 
-  // Opt-in wallet dispatch hooks. The ref always holds this render's
-  // callbacks; the modal this button opens uses them (registered in show()).
+  // Opt-in wallet dispatch hooks, bound to this button's payId. The ref
+  // always holds this render's callbacks; a dispatch for this payment
+  // resolves them when it starts. Without a payId the hooks cannot be bound
+  // and every dispatch fails closed (WalletDispatchUnboundError).
   const walletDispatchHooksRef = useRef<WalletDispatchHooks>({});
   walletDispatchHooksRef.current = {
     beforeWalletDispatch: props.beforeWalletDispatch,
@@ -358,22 +360,16 @@ function RozoPayButtonCustom(props: RozoPayButtonCustomProps): JSX.Element {
   };
   const hasWalletDispatchHooks =
     props.beforeWalletDispatch != null || props.onWalletDispatchResult != null;
-  const { setWalletDispatchHooks } = paymentState;
+  const { registerWalletDispatchHooks } = paymentState;
   useEffect(() => {
     if (!hasWalletDispatchHooks) return;
-    // Register on mount too, so a modal opened by the SDK itself for this
-    // payment still goes through the hooks.
-    setWalletDispatchHooks(walletDispatchHooksRef);
-    return () => setWalletDispatchHooks(null, walletDispatchHooksRef);
-  }, [hasWalletDispatchHooks, setWalletDispatchHooks]);
+    return registerWalletDispatchHooks(payId, walletDispatchHooksRef);
+  }, [hasWalletDispatchHooks, payId, registerWalletDispatchHooks]);
 
   // Functions to show and hide the modal
   const { children, closeOnSuccess, resetOnSuccess, connectedWalletOnly } =
     props;
   const show = useCallback(() => {
-    // The modal this button opens dispatches through this button's hooks
-    // (none registered when the button has none).
-    setWalletDispatchHooks(hasWalletDispatchHooks ? walletDispatchHooksRef : null);
     // Check for validation errors before showing payment
     if (validationErrorRef.current) {
       context.log(
@@ -405,8 +401,6 @@ function RozoPayButtonCustom(props: RozoPayButtonCustomProps): JSX.Element {
     closeOnSuccess,
     resetOnSuccess,
     context,
-    hasWalletDispatchHooks,
-    setWalletDispatchHooks,
   ]);
   const hide = useCallback(() => context.setOpen(false), [context]);
 
