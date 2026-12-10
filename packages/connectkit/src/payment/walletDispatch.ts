@@ -117,12 +117,16 @@ export class WalletDispatchSettledError extends Error {
 type HooksRef = { current: WalletDispatchHooks };
 
 /**
- * Hooks per payment. A payment that ever registered hooks stays marked, so a
- * dispatch for it without resolvable hooks fails closed instead of running
- * unguarded.
+ * Hooks per payment. Every live registration is kept, in registration order,
+ * so several buttons can share one payId: a cleanup removes only its own
+ * entry, and a dispatch uses the most recent live registration. A payment
+ * that ever registered hooks stays marked, so a dispatch for it once no
+ * registration is live fails closed instead of running unguarded.
  */
 export function createWalletDispatchRegistry() {
-  const byPayId = new Map<string, HooksRef>();
+  // Each registration gets its own entry object, so the same ref registered
+  // twice (e.g. a React StrictMode remount) is still removed one at a time.
+  const byPayId = new Map<string, { ref: HooksRef }[]>();
   const marked = new Set<string>();
   let unboundButtons = 0;
   return {
@@ -134,10 +138,20 @@ export function createWalletDispatchRegistry() {
           unboundButtons -= 1;
         };
       }
-      byPayId.set(payId, ref);
+      const entry = { ref };
+      const live = byPayId.get(payId);
+      if (live) live.push(entry);
+      else byPayId.set(payId, [entry]);
       marked.add(payId);
+      let removed = false;
       return () => {
-        if (byPayId.get(payId) === ref) byPayId.delete(payId);
+        if (removed) return;
+        removed = true;
+        const list = byPayId.get(payId);
+        if (!list) return;
+        const i = list.indexOf(entry);
+        if (i !== -1) list.splice(i, 1);
+        if (list.length === 0) byPayId.delete(payId);
       };
     },
     /**
@@ -148,8 +162,9 @@ export function createWalletDispatchRegistry() {
       payId: string | null | undefined,
     ): WalletDispatchHooks | undefined | WalletDispatchUnboundError {
       if (payId != null && payId !== "") {
-        const ref = byPayId.get(payId);
-        if (ref) return ref.current;
+        const live = byPayId.get(payId);
+        const latest = live?.[live.length - 1];
+        if (latest) return latest.ref.current;
         if (marked.has(payId)) return new WalletDispatchUnboundError();
       }
       return unboundButtons > 0 ? new WalletDispatchUnboundError() : undefined;

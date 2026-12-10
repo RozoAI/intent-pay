@@ -385,6 +385,49 @@ describe("createWalletDispatchRegistry (hooks bound to the payment)", () => {
     expect(reg.resolve("pay_a")).toBe(second.current);
   });
 
+  it("A and B share a payId, B unmounts: A's hooks still resolve", () => {
+    const reg = createWalletDispatchRegistry();
+    const a = ref("a");
+    const b = ref("b");
+    reg.register("pay_a", a);
+    const cleanupB = reg.register("pay_a", b);
+    expect(reg.resolve("pay_a")).toBe(b.current);
+    cleanupB();
+    expect(reg.resolve("pay_a")).toBe(a.current);
+  });
+
+  it("A and B share a payId, A unmounts: B's hooks still resolve", () => {
+    const reg = createWalletDispatchRegistry();
+    const a = ref("a");
+    const b = ref("b");
+    const cleanupA = reg.register("pay_a", a);
+    reg.register("pay_a", b);
+    cleanupA();
+    expect(reg.resolve("pay_a")).toBe(b.current);
+  });
+
+  it("A and B share a payId, both unmount: the payment fails closed", () => {
+    const reg = createWalletDispatchRegistry();
+    const cleanupA = reg.register("pay_a", ref("a"));
+    const cleanupB = reg.register("pay_a", ref("b"));
+    cleanupB();
+    cleanupA();
+    expect(reg.resolve("pay_a")).toBeInstanceOf(WalletDispatchUnboundError);
+    expect(reg.has("pay_a")).toBe(true);
+  });
+
+  it("the same ref registered twice is removed one registration at a time; a cleanup is idempotent", () => {
+    const reg = createWalletDispatchRegistry();
+    const a = ref("a");
+    const first = reg.register("pay_a", a);
+    const second = reg.register("pay_a", a);
+    first();
+    first();
+    expect(reg.resolve("pay_a")).toBe(a.current);
+    second();
+    expect(reg.resolve("pay_a")).toBeInstanceOf(WalletDispatchUnboundError);
+  });
+
   it("hooks without a payId cannot be bound: every dispatch fails closed while mounted", () => {
     const reg = createWalletDispatchRegistry();
     const cleanup = reg.register(undefined, ref("x"));
@@ -454,6 +497,36 @@ describe("bindWalletDispatch (payment captured at the start of the flow)", () =>
     current = "pay_y";
     const sent = Promise.resolve(HASH);
     expect(dispatchX(ctx, () => sent, { hashOf: (h) => h })).toBe(sent);
+  });
+
+  it("buttons A and B share a payId, B unmounts: A still dispatches through A's hooks", async () => {
+    const reg = createWalletDispatchRegistry();
+    const a = recordingHooks();
+    const b = recordingHooks();
+    reg.register("pay_a", { current: a.hooks });
+    const cleanupB = reg.register("pay_a", { current: b.hooks });
+    cleanupB();
+    const dispatch = bindWalletDispatch(reg, createWalletDispatchGuard(), () => "pay_a");
+    const wallet = fakeWallet(async () => HASH);
+    await expect(dispatch(ctx, wallet.send, { hashOf: (h) => h })).resolves.toBe(HASH);
+    expect(a.order).toEqual(["before", "result:submitted"]);
+    expect(b.order).toEqual([]);
+    expect(wallet.requests).toHaveLength(1);
+  });
+
+  it("buttons A and B share a payId, A unmounts: B still dispatches through B's hooks", async () => {
+    const reg = createWalletDispatchRegistry();
+    const a = recordingHooks();
+    const b = recordingHooks();
+    const cleanupA = reg.register("pay_a", { current: a.hooks });
+    reg.register("pay_a", { current: b.hooks });
+    cleanupA();
+    const dispatch = bindWalletDispatch(reg, createWalletDispatchGuard(), () => "pay_a");
+    const wallet = fakeWallet(async () => HASH);
+    await expect(dispatch(ctx, wallet.send, { hashOf: (h) => h })).resolves.toBe(HASH);
+    expect(b.order).toEqual(["before", "result:submitted"]);
+    expect(a.order).toEqual([]);
+    expect(wallet.requests).toHaveLength(1);
   });
 
   it("a payment that registered hooks which are gone fails closed at bind", async () => {
