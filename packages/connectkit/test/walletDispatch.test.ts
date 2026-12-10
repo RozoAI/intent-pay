@@ -529,6 +529,91 @@ describe("bindWalletDispatch (payment captured at the start of the flow)", () =>
     expect(wallet.requests).toHaveLength(1);
   });
 
+  it("hooks registered for the payment after binding without hooks are used before the send", async () => {
+    const reg = createWalletDispatchRegistry();
+    const guard = createWalletDispatchGuard();
+    // Flow starts for pay_a with no hooks; the transaction is being built.
+    const dispatchA = bindWalletDispatch(reg, guard, () => "pay_a");
+    // Meanwhile a button registers hooks for pay_a.
+    const a = recordingHooks();
+    reg.register("pay_a", { current: a.hooks });
+    const gate = deferred<string>();
+    const wallet = fakeWallet(() => gate.promise);
+    const p = dispatchA(ctx, wallet.send, { hashOf: (h) => h });
+    // The busy guard is held by the late-bound hooked dispatch.
+    expect(guard.isBusy()).toBe(true);
+    await expect(dispatchA(ctx, wallet.send, { hashOf: (h) => h })).rejects.toBeInstanceOf(
+      WalletDispatchBusyError,
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    gate.resolve(HASH);
+    await expect(p).resolves.toBe(HASH);
+    expect(a.order).toEqual(["before", "result:submitted"]);
+    expect(wallet.requests).toHaveLength(1);
+    expect(guard.isBusy()).toBe(false);
+  });
+
+  it("a payment marked after binding without hooks, whose hooks are gone again, fails closed", async () => {
+    const reg = createWalletDispatchRegistry();
+    const dispatchA = bindWalletDispatch(reg, createWalletDispatchGuard(), () => "pay_a");
+    reg.register("pay_a", { current: recordingHooks().hooks })();
+    const wallet = fakeWallet(async () => HASH);
+    await expect(dispatchA(ctx, wallet.send, { hashOf: (h) => h })).rejects.toBeInstanceOf(
+      WalletDispatchUnboundError,
+    );
+    expect(wallet.requests).toHaveLength(0);
+  });
+
+  it("hooks registered for another payment do not change an unhooked payment's send", () => {
+    const reg = createWalletDispatchRegistry();
+    const dispatchX = bindWalletDispatch(reg, createWalletDispatchGuard(), () => "pay_x");
+    reg.register("pay_a", { current: recordingHooks().hooks });
+    const sent = Promise.resolve(HASH);
+    expect(dispatchX(ctx, () => sent, { hashOf: (h) => h })).toBe(sent);
+  });
+
+  it("a registered ref emptied by a render (cleanup not yet run) fails closed, at bind and at send", async () => {
+    const reg = createWalletDispatchRegistry();
+    const ref: { current: WalletDispatchHooks } = { current: recordingHooks().hooks };
+    reg.register("pay_a", ref);
+    // The button re-renders without the hook props before its effect cleanup.
+    ref.current = { beforeWalletDispatch: undefined, onWalletDispatchResult: undefined };
+    expect(reg.resolve("pay_a")).toBeInstanceOf(WalletDispatchUnboundError);
+    const wallet = fakeWallet(async () => HASH);
+    const dispatchA = bindWalletDispatch(reg, createWalletDispatchGuard(), () => "pay_a");
+    await expect(dispatchA(ctx, wallet.send, { hashOf: (h) => h })).rejects.toBeInstanceOf(
+      WalletDispatchUnboundError,
+    );
+    expect(wallet.requests).toHaveLength(0);
+  });
+
+  it("an emptied latest registration falls back to an earlier live one with valid hooks", async () => {
+    const reg = createWalletDispatchRegistry();
+    const a = recordingHooks();
+    reg.register("pay_a", { current: a.hooks });
+    const b: { current: WalletDispatchHooks } = { current: recordingHooks().hooks };
+    reg.register("pay_a", b);
+    b.current = {};
+    expect(reg.resolve("pay_a")).toBe(a.hooks);
+    const wallet = fakeWallet(async () => HASH);
+    const dispatchA = bindWalletDispatch(reg, createWalletDispatchGuard(), () => "pay_a");
+    await expect(dispatchA(ctx, wallet.send, { hashOf: (h) => h })).resolves.toBe(HASH);
+    expect(a.order).toEqual(["before", "result:submitted"]);
+  });
+
+  it("a result-only registration is valid hooks: it reports, and the send is guarded", async () => {
+    const reg = createWalletDispatchRegistry();
+    const results: WalletDispatchResult[] = [];
+    reg.register("pay_a", { current: { onWalletDispatchResult: (_c, r) => results.push(r) } });
+    const guard = createWalletDispatchGuard();
+    const dispatchA = bindWalletDispatch(reg, guard, () => "pay_a");
+    const wallet = fakeWallet(async () => HASH);
+    const p = dispatchA(ctx, wallet.send, { hashOf: (h) => h });
+    expect(guard.isBusy()).toBe(true);
+    await expect(p).resolves.toBe(HASH);
+    expect(results).toEqual([{ outcome: "submitted", txHash: HASH }]);
+  });
+
   it("a payment that registered hooks which are gone fails closed at bind", async () => {
     const reg = createWalletDispatchRegistry();
     reg.register("pay_a", { current: recordingHooks().hooks })();

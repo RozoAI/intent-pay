@@ -117,6 +117,21 @@ export class WalletDispatchSettledError extends Error {
 type HooksRef = { current: WalletDispatchHooks };
 
 /**
+ * A registration's callbacks are valid when at least one hook is a function.
+ * RozoPayButton registers only while one of the two props is set, and writes
+ * the current props into the ref on every render, before effect cleanups
+ * run. A render that removes both props therefore leaves an empty object in
+ * a still registered ref until the cleanup runs; that object is not valid
+ * and never makes a marked payment run unguarded.
+ */
+function hasValidHooks(hooks: WalletDispatchHooks | undefined): hooks is WalletDispatchHooks {
+  return (
+    typeof hooks?.beforeWalletDispatch === "function" ||
+    typeof hooks?.onWalletDispatchResult === "function"
+  );
+}
+
+/**
  * Hooks per payment. Every live registration is kept, in registration order,
  * so several buttons can share one payId: a cleanup removes only its own
  * entry, and a dispatch uses the most recent live registration. A payment
@@ -157,14 +172,20 @@ export function createWalletDispatchRegistry() {
     /**
      * Hooks for the payment being paid, `undefined` for a payment that never
      * registered any, or a WalletDispatchUnboundError to fail closed.
+     * Only a live registration whose callbacks are valid (see
+     * `hasValidHooks`) counts; the most recent one wins.
      */
     resolve(
       payId: string | null | undefined,
     ): WalletDispatchHooks | undefined | WalletDispatchUnboundError {
       if (payId != null && payId !== "") {
         const live = byPayId.get(payId);
-        const latest = live?.[live.length - 1];
-        if (latest) return latest.ref.current;
+        if (live) {
+          for (let i = live.length - 1; i >= 0; i--) {
+            const hooks = live[i]!.ref.current;
+            if (hasValidHooks(hooks)) return hooks;
+          }
+        }
         if (marked.has(payId)) return new WalletDispatchUnboundError();
       }
       return unboundButtons > 0 ? new WalletDispatchUnboundError() : undefined;
@@ -265,6 +286,12 @@ export type BoundWalletDispatch = <T>(
  * here and used through to the wallet request. If another payment replaces
  * it meanwhile, a hooked dispatch makes no wallet request (stale). A payment
  * without hooks keeps today's behaviour exactly.
+ *
+ * When no hooks were bound, the registry is checked again immediately before
+ * the send: hooks may have been registered for this payment while the
+ * transaction was being built. A payment that is still not marked sends
+ * exactly as before (same synchronous call, same promise). A payment that
+ * became marked resolves again and uses its live hooks, or fails closed.
  */
 export function bindWalletDispatch(
   registry: ReturnType<typeof createWalletDispatchRegistry>,
@@ -272,11 +299,17 @@ export function bindWalletDispatch(
   currentPayId: () => string | null | undefined,
 ): BoundWalletDispatch {
   const payId = currentPayId();
-  const hooks = registry.resolve(payId);
+  const bound = registry.resolve(payId);
   return <T>(ctx: WalletDispatchContext, send: () => Promise<T>, opts: DispatchOptions<T>) => {
-    if (hooks instanceof WalletDispatchUnboundError) return Promise.reject(hooks);
-    if (!hooks?.beforeWalletDispatch && !hooks?.onWalletDispatchResult) {
-      return dispatchToWallet(hooks, guard, ctx, send, opts);
+    if (bound instanceof WalletDispatchUnboundError) return Promise.reject(bound);
+    let hooks = bound;
+    if (hooks === undefined) {
+      if (!registry.has(payId)) return send();
+      const late = registry.resolve(payId);
+      if (late === undefined || late instanceof WalletDispatchUnboundError) {
+        return Promise.reject(late ?? new WalletDispatchUnboundError());
+      }
+      hooks = late;
     }
     const stillCurrent = () => currentPayId() === payId;
     if (!stillCurrent()) return Promise.reject(new WalletDispatchStaleError());
