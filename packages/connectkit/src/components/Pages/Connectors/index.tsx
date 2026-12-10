@@ -37,9 +37,12 @@ const Wallets: React.FC = () => {
   const { isMobile } = useIsMobile();
   const { hydrateOrder, order } = useRozoPay();
 
+  // Ignored for a payment with dispatch hooks: only the checkout page, which
+  // runs the lock itself, may be opened in a wallet browser.
   const hasCustomDeeplink = React.useMemo(() => {
+    if (context.paymentState.paymentHasWalletDispatchHooks()) return false;
     return order?.metadata && order?.metadata.customDeeplinkUrl != null;
-  }, [order?.metadata]);
+  }, [order?.metadata, context.paymentState]);
 
   // Track if hydration has already been attempted to prevent multiple runs
   const hasHydratedRef = useRef(false);

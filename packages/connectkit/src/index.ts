@@ -15,6 +15,22 @@ export type {
 } from "./components/RozoPayButton/types";
 export type { SuggestedSource } from "./utils/suggestedSource";
 
+// Opt-in wallet dispatch hooks (RozoPayButton beforeWalletDispatch /
+// onWalletDispatchResult).
+export {
+  isExplicitUserRejection,
+  WalletDispatchBusyError,
+  WalletDispatchSettledError,
+  WalletDispatchStaleError,
+  WalletDispatchUnboundError,
+} from "./payment/walletDispatch";
+export type {
+  WalletDispatchContext,
+  WalletDispatchHooks,
+  WalletDispatchKind,
+  WalletDispatchResult,
+} from "./payment/walletDispatch";
+
 // Hooks to track payment status + UI status.
 export { useRozoPay } from "./hooks/useRozoPay";
 export { useRozoPayStatus } from "./hooks/useRozoPayStatus";

@@ -28,6 +28,7 @@ import {
   usePaymentEvents,
 } from "../../payment/paymentEventContext";
 import { PayParams } from "../../payment/paymentFsm";
+import type { WalletDispatchHooks } from "../../payment/walletDispatch";
 import { useAnalytics } from "../../provider/AnalyticsProvider";
 import { ResetContainer } from "../../styles";
 import { validateAddressForChainAsync } from "../../types/chainAddress";
@@ -348,6 +349,23 @@ function RozoPayButtonCustom(props: RozoPayButtonCustomProps): JSX.Element {
     return () => setOnClose(undefined);
   }, [props.onClose, setOnClose]);
 
+  // Opt-in wallet dispatch hooks, bound to this button's payId. The ref
+  // always holds this render's callbacks; a dispatch for this payment
+  // resolves them when it starts. Without a payId the hooks cannot be bound
+  // and every dispatch fails closed (WalletDispatchUnboundError).
+  const walletDispatchHooksRef = useRef<WalletDispatchHooks>({});
+  walletDispatchHooksRef.current = {
+    beforeWalletDispatch: props.beforeWalletDispatch,
+    onWalletDispatchResult: props.onWalletDispatchResult,
+  };
+  const hasWalletDispatchHooks =
+    props.beforeWalletDispatch != null || props.onWalletDispatchResult != null;
+  const { registerWalletDispatchHooks } = paymentState;
+  useEffect(() => {
+    if (!hasWalletDispatchHooks) return;
+    return registerWalletDispatchHooks(payId, walletDispatchHooksRef);
+  }, [hasWalletDispatchHooks, payId, registerWalletDispatchHooks]);
+
   // Functions to show and hide the modal
   const { children, closeOnSuccess, resetOnSuccess, connectedWalletOnly } =
     props;
@@ -378,7 +396,12 @@ function RozoPayButtonCustom(props: RozoPayButtonCustomProps): JSX.Element {
       connectedWalletOnly,
     };
     context.showPayment(modalOptions);
-  }, [connectedWalletOnly, closeOnSuccess, resetOnSuccess, context]);
+  }, [
+    connectedWalletOnly,
+    closeOnSuccess,
+    resetOnSuccess,
+    context,
+  ]);
   const hide = useCallback(() => context.setOpen(false), [context]);
 
   // Type guard to check if order is hydrated

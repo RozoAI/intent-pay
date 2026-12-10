@@ -146,7 +146,10 @@ const MobileConnectors: React.FC = () => {
       payId,
       ref,
       appId,
-      customDeeplink: order?.metadata?.customDeeplinkUrl,
+      // A payment with dispatch hooks only opens the checkout page.
+      customDeeplink: paymentState.paymentHasWalletDispatchHooks()
+        ? undefined
+        : order?.metadata?.customDeeplinkUrl,
       chainFamily: paymentState.walletDeeplinkChainFamily,
     });
 

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.1.69] - 2026-12-10
+
+### &nbsp;&nbsp;&nbsp;🚀 Features
+
+- **connectkit**:
+  - Optional wallet dispatch hooks on `RozoPayButton` (payId mode): `beforeWalletDispatch(ctx)` is awaited immediately before every wallet send request (EVM transfer, EIP-5792 batch, native send, Solana, Stellar) and can stop it by throwing; `onWalletDispatchResult(ctx, result)` reports each request that reached the wallet once, as `rejected`, `submitted` with the tx hash, or `unknown`. While a hooked request is open a second one is refused with the newly exported `WalletDispatchBusyError`. Several buttons may share one payId; a dispatch uses the most recent mounted button's hooks. (#123)
+  - `hideManualTransferOptions` (payId mode) offers only connected-wallet payment and hides deposit address and exchange or payment-app options. (#123)
+  - Without these props behaviour is unchanged. (#123)
+
 ## [0.1.68] - 2026-11-13
 
 ### &nbsp;&nbsp;&nbsp;🐞 Bug Fixes

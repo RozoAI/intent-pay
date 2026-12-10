@@ -109,6 +109,7 @@ const PayWithStellarToken: React.FC = () => {
     releasePaymentAttempt,
     clearPaymentAttempt,
     setWalletPaymentState,
+    bindWalletDispatch,
   } = paymentState;
   const {
     store,
@@ -677,6 +678,8 @@ const PayWithStellarToken: React.FC = () => {
   };
 
   const handleSubmitTx = async () => {
+    // Fixes this payment and its dispatch hooks for the whole submit.
+    const dispatchToWallet = bindWalletDispatch();
     const attemptId = paymentAttemptIdRef.current;
     if (signedTx && stellarServer && stellarKit && attemptId) {
       const currentState = store.getState();
@@ -976,12 +979,45 @@ const PayWithStellarToken: React.FC = () => {
             recordedAt: Date.now(),
           });
         }
-        const signingPromise = stellarKit
-          .signTransaction(signedTx, {
-            address: stellarPublicKey,
-            networkPassphrase: Networks.PUBLIC,
-            submit: isWalletConnect,
-          })
+        const sentPayment = (
+          "innerTransaction" in sentTx ? sentTx.innerTransaction : sentTx
+        ).operations.find(
+          (op) => op.type === "payment",
+        ) as { destination?: string } | undefined;
+        let reportStellarDispatch:
+          | ((r: { outcome: "submitted"; txHash: string }) => void)
+          | undefined;
+        const signingPromise = dispatchToWallet(
+          {
+            paymentId: activePaymentId ?? attemptId,
+            kind: "stellar",
+            chainId: rozoStellar.chainId,
+            payerAddress: stellarPublicKey ?? "",
+            token: selectedStellarTokenOption?.required.token.token ?? "",
+            recipient: sentPayment?.destination ?? "",
+            amount: String(selectedStellarTokenOption?.required.amount ?? ""),
+          },
+          () =>
+            stellarKit.signTransaction(signedTx, {
+              address: stellarPublicKey,
+              networkPassphrase: Networks.PUBLIC,
+              submit: isWalletConnect,
+            }),
+          // `submitted` only when WalletConnect confirmed its broadcast
+          // (submitted:true). Signed only (we submit below) or an unconfirmed
+          // WalletConnect answer (timeout, disconnect, pending) is `unknown`
+          // with the precomputed hash as the candidate.
+          {
+            hashOf: (r) =>
+              isWalletConnect && (r as { submitted?: boolean }).submitted === true
+                ? sentTxHash
+                : undefined,
+            candidateHashOf: () => sentTxHash,
+            onReporter: (report) => {
+              reportStellarDispatch = report;
+            },
+          },
+        )
           .catch((error: unknown) => {
             // The module only throws before the request is sent or on an
             // explicit user rejection: nothing was broadcast.
@@ -1027,6 +1063,9 @@ const PayWithStellarToken: React.FC = () => {
               // until the wallet itself reports success, so a lost wallet
               // response still needs acknowledgement before paying again.
               markConfirmed(result.txHash, "api");
+              // The wallet may never answer: report the hash the payment API
+              // saw (once) and release the dispatch guard now.
+              reportStellarDispatch?.({ outcome: "submitted", txHash: result.txHash });
               signingPromise
                 .then((transaction) => {
                   if (
