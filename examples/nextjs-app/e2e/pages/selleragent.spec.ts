@@ -1,6 +1,10 @@
 import { test, expect, type Page } from "@playwright/test";
 
-const FRAME_URL = "https://rozo.ai/agent-embed";
+const FRAME_BASE = "https://rozo.ai/agent-embed/h/";
+const FRAME_URL =
+  FRAME_BASE +
+  new URL(process.env.GATE_BASE_URL ?? "http://localhost:3000").hostname;
+const PREVIEW_PATH = "/selleragent/bitgifty-preview";
 
 /** Stands in for the live chat frame, so these tests never reach rozo.ai. */
 const fakeFrame = (signalsReady: boolean) => `<!doctype html>
@@ -23,7 +27,7 @@ async function visit(page: Page, { ready = true, path = "/selleragent" } = {}) {
     if (new URL(request.url()).hostname.endsWith("rozo.ai"))
       state.urls.push(request.url());
   });
-  await page.route(FRAME_URL, async (route) => {
+  await page.route(FRAME_BASE + "*", async (route) => {
     state.loads += 1;
     await route.fulfill({
       contentType: "text/html",
@@ -108,10 +112,68 @@ test.describe("desktop", () => {
     await expect(frame).toHaveAttribute("title", "Rozo chat");
     await expect(frame).toHaveAttribute(
       "sandbox",
-      "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox",
+      "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation",
     );
     await expect(frame).toHaveAttribute("allow", "clipboard-write");
     await expect(frame).toHaveAttribute("referrerpolicy", "no-referrer");
+  });
+
+  // The browser is given these pages by the test; nothing is fetched from the real sites.
+  for (const [url, entry] of [
+    ["https://bitgifty.com/", "bitgifty.com"],
+    ["https://WWW.BitGifty.com/shop", "www.bitgifty.com"],
+    ["https://demo.rozo.ai/selleragent", "demo.rozo.ai"],
+    [`https://demo.rozo.ai${PREVIEW_PATH}`, "bitgifty-preview"],
+    [`https://demo.rozo.ai${PREVIEW_PATH}/`, "bitgifty-preview"],
+    [`https://demo.rozo.ai${PREVIEW_PATH}/more`, "demo.rozo.ai"],
+    [`https://bitgifty.com${PREVIEW_PATH}`, "bitgifty.com"],
+    ["https://odd_host.example/", "unknown"],
+    ["http://[::1]/", "unknown"],
+  ])
+    test(`${url} loads the frame entry ${entry}`, async ({ page }) => {
+      const script = await page.request.get("/selleragent/embed.js");
+      const body = await script.text();
+      await page.route(new URL(url).origin + "/**", (route) =>
+        route.request().url().endsWith("/embed.js")
+          ? route.fulfill({ contentType: "text/javascript", body })
+          : route.fulfill({
+              contentType: "text/html",
+              body: `<!doctype html>${SCRIPT}`,
+            }),
+      );
+      await visit(page, { path: url });
+      await bubble(page).click();
+      await expect(page.locator("iframe")).toHaveAttribute(
+        "src",
+        FRAME_BASE + entry,
+      );
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+    });
+
+  test("the BitGifty preview page is unlisted and loads its own entry", async ({
+    page,
+  }) => {
+    const response = await page.request.get(PREVIEW_PATH);
+    expect(response.status()).toBe(200);
+    const headers = response.headers();
+    expect(headers["x-robots-tag"]).toBe("noindex, nofollow");
+    expect(headers["referrer-policy"]).toBe("no-referrer");
+    expect(headers["cache-control"]).toBe("no-store");
+    expect(headers["content-security-policy"]).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; frame-src https://rozo.ai; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    );
+
+    const state = await visit(page, { path: PREVIEW_PATH });
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+      "content",
+      "noindex,nofollow",
+    );
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+      "BitGifty panel preview (internal acceptance)",
+    );
+    await bubble(page).click();
+    await expect(chat(page).getByLabel("Message")).toBeVisible();
+    expect(state.urls).toEqual([FRAME_BASE + "bitgifty-preview"]);
   });
 
   test("close and minimize hide the panel and keep the chat mounted", async ({
