@@ -1,27 +1,449 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
-test("seller demo opens inline and downloads the script without navigating", async ({
-  page,
-}) => {
-  await page.goto("/selleragent");
-  const url = page.url();
-  await page.getByRole("button", { name: "Open seller chat" }).click();
-  const dialog = page.getByRole("dialog", { name: "Seller agent" });
-  await expect(dialog).toBeVisible();
-  const input = dialog.getByRole("textbox");
-  await input.fill("MTN 500 08000000000");
-  await input.press("Enter");
-  await expect(input).toHaveValue("");
-  await expect(dialog).not.toContainText("08000000000");
-  await input.fill("MTN 500");
-  await input.press("Enter");
-  await expect(dialog).toContainText("MTN Nigeria · 500 NGN");
-  const download = page.waitForEvent("download");
-  await dialog.getByRole("link", { name: "Download embed.js" }).click();
-  const file = await download;
-  expect(file.suggestedFilename()).toBe("embed.js");
-  expect(await file.failure()).toBeNull();
-  await dialog.getByRole("button", { name: "Close chat" }).click();
-  await expect(dialog).not.toBeVisible();
-  await expect(page).toHaveURL(url);
+const FRAME_URL = "https://rozo.ai/agent-embed";
+
+/** Stands in for the live chat frame, so these tests never reach rozo.ai. */
+const fakeFrame = (signalsReady: boolean) => `<!doctype html>
+<title>Fake chat</title>
+<input aria-label="Message">
+<button data-type="rozo-agent:close">Close</button>
+<button data-type="rozo-agent:minimize">Minimize</button>
+<button data-type="rozo-agent:other">Other</button>
+<script>
+const send = (type) => parent.postMessage({ type }, "*");
+for (const button of document.querySelectorAll("button"))
+  button.onclick = () => send(button.dataset.type);
+if (${signalsReady}) send("rozo-agent:ready");
+</script>`;
+
+/** Opens a page with the fake frame; returns the frame loads and any request to rozo.ai. */
+async function visit(page: Page, { ready = true, path = "/selleragent" } = {}) {
+  const state = { ready, loads: 0, urls: [] as string[] };
+  page.on("request", (request) => {
+    if (new URL(request.url()).hostname.endsWith("rozo.ai"))
+      state.urls.push(request.url());
+  });
+  await page.route(FRAME_URL, async (route) => {
+    state.loads += 1;
+    await route.fulfill({
+      contentType: "text/html",
+      body: fakeFrame(state.ready),
+    });
+  });
+  await page.goto(path);
+  return state;
+}
+
+/** Serves a stand-in for somebody else's page that includes the script. */
+async function hostPage(page: Page, html: string, csp?: string) {
+  await page.route("**/test-host", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      headers: csp ? { "Content-Security-Policy": csp } : {},
+      body: `<!doctype html><meta name="viewport" content="width=device-width">${html}`,
+    }),
+  );
+  return "/test-host";
+}
+const SCRIPT = '<script src="/selleragent/embed.js" defer></script>';
+const STRICT_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self'; frame-src https://rozo.ai";
+
+const bubble = (page: Page) =>
+  page.getByRole("button", { name: "Chat", exact: true });
+const panel = (page: Page) => page.getByRole("dialog", { name: "Chat" });
+const fallbackClose = (page: Page) =>
+  page.getByRole("button", { name: "Close chat" });
+const chat = (page: Page) => page.frameLocator('iframe[title="Rozo chat"]');
+
+test.describe("desktop", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("page keeps its heading, shows the script line and offers no download", async ({
+    page,
+  }) => {
+    const state = await visit(page);
+    await expect(page).toHaveTitle("Seller agent. For chats.");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+      "Seller agent.For chats.",
+    );
+    await expect(page.locator("code")).toHaveText(
+      '<script src="https://demo.rozo.ai/selleragent/embed.js" defer></script>',
+    );
+    await expect(bubble(page)).toBeVisible();
+    await expect(page.locator("[download]")).toHaveCount(0);
+    await expect(page.getByText(/download/i)).toHaveCount(0);
+    expect(state.urls).toEqual([]); // nothing is requested before the first click
+  });
+
+  test("one click opens a floating panel that leaves the page usable", async ({
+    page,
+  }) => {
+    const state = await visit(page);
+    const before = await page.locator("main").boundingBox();
+    await bubble(page).click();
+    await expect(panel(page)).toBeVisible();
+    await expect(chat(page).getByLabel("Message")).toBeVisible();
+    await expect(fallbackClose(page)).toBeHidden();
+
+    await expect
+      .poll(() => panel(page).boundingBox())
+      .toEqual({ x: 1280 - 420 - 16, y: 16, width: 420, height: 800 - 32 });
+    expect(await page.locator("main").boundingBox()).toEqual(before);
+    expect(
+      await page.evaluate(() => document.elementFromPoint(100, 400)?.tagName),
+    ).toBe("MAIN");
+    expect(
+      await page.evaluate(() => document.documentElement.style.overflow),
+    ).toBe("");
+    expect(state.urls).toEqual([FRAME_URL]);
+  });
+
+  test("the frame has the expected attributes", async ({ page }) => {
+    await visit(page);
+    await bubble(page).click();
+    const frame = page.locator("iframe");
+    await expect(frame).toHaveCount(1);
+    await expect(frame).toHaveAttribute("src", FRAME_URL);
+    await expect(frame).toHaveAttribute("title", "Rozo chat");
+    await expect(frame).toHaveAttribute(
+      "sandbox",
+      "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox",
+    );
+    await expect(frame).toHaveAttribute("allow", "clipboard-write");
+    await expect(frame).toHaveAttribute("referrerpolicy", "no-referrer");
+  });
+
+  test("close and minimize hide the panel and keep the chat mounted", async ({
+    page,
+  }) => {
+    const state = await visit(page);
+    await bubble(page).click();
+    await chat(page).getByLabel("Message").fill("still here");
+    const element = await page.locator("iframe").elementHandle();
+
+    for (const name of ["Close", "Minimize"]) {
+      await chat(page).getByRole("button", { name }).click();
+      await expect(panel(page)).toBeHidden();
+      await expect(bubble(page)).toBeFocused();
+      await bubble(page).click();
+      await expect(panel(page)).toBeVisible();
+      await expect(chat(page).getByLabel("Message")).toHaveValue("still here");
+    }
+    expect(
+      await page
+        .locator("iframe")
+        .evaluate((node, original) => node === original, element),
+    ).toBe(true);
+    expect(state.loads).toBe(1);
+  });
+
+  test("Escape closes the panel only when focus is in the widget", async ({
+    page,
+  }) => {
+    const path = await hostPage(page, `<input aria-label="Host">${SCRIPT}`);
+    await visit(page, { path });
+    await bubble(page).click();
+    await expect(panel(page)).toBeFocused();
+    await page.getByLabel("Host").focus();
+    await page.keyboard.press("Escape");
+    await expect(panel(page)).toBeVisible();
+    await panel(page).focus();
+    await page.keyboard.press("Escape");
+    await expect(panel(page)).toBeHidden();
+    await expect(bubble(page)).toBeFocused();
+  });
+
+  test("messages from another origin or source, or of another type, are ignored", async ({
+    page,
+  }) => {
+    await visit(page, { ready: false });
+    await bubble(page).click();
+    await expect(chat(page).getByLabel("Message")).toBeVisible();
+
+    await page.evaluate(async (origin) => {
+      const frame = [...document.querySelectorAll("div")]
+        .map((node) => node.shadowRoot?.querySelector("iframe"))
+        .find(Boolean)!;
+      const data = { type: "rozo-agent:close" };
+      const ready = { type: "rozo-agent:ready" };
+      for (const message of [ready, data]) {
+        // Right source, wrong origin; then right origin, wrong source.
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: message,
+            origin: "https://example.com",
+            source: frame.contentWindow,
+          }),
+        );
+        window.dispatchEvent(
+          new MessageEvent("message", { data: message, origin, source: window }),
+        );
+      }
+      // Right origin and source, unusable data.
+      for (const bad of [null, "rozo-agent:close", { type: 1 }])
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: bad,
+            origin,
+            source: frame.contentWindow,
+          }),
+        );
+      const delivered = new Promise((resolve) =>
+        window.addEventListener("message", resolve, { once: true }),
+      );
+      window.postMessage(data, "*");
+      await delivered;
+    }, "https://rozo.ai");
+    await chat(page).getByRole("button", { name: "Other" }).click();
+
+    await expect(panel(page)).toBeVisible();
+    await expect(fallbackClose(page)).toBeVisible(); // still not ready
+
+    // The same message from the frame itself does work.
+    await chat(page).getByRole("button", { name: "Close" }).click();
+    await expect(panel(page)).toBeHidden();
+  });
+
+  test("a frame that never signals ready gets a notice, and Retry reloads it", async ({
+    page,
+  }) => {
+    await page.clock.install();
+    const state = await visit(page, { ready: false });
+    await bubble(page).click();
+    await expect(chat(page).getByLabel("Message")).toBeVisible();
+    await expect(fallbackClose(page)).toBeVisible();
+    const notice = page.getByText("Chat failed to load.");
+    await page.clock.runFor(8_000);
+    await expect(notice).toBeHidden();
+    await page.clock.runFor(4_000);
+    await expect(notice).toBeVisible();
+    await expect(fallbackClose(page)).toBeVisible();
+    const link = page.getByRole("link", { name: "Open chat in a new tab" });
+    await expect(link).toHaveAttribute("href", "https://rozo.ai/chat");
+    await expect(link).toHaveAttribute("target", "_blank");
+    await expect(link).toHaveAttribute("rel", "noopener");
+
+    state.ready = true;
+    await page.getByRole("button", { name: "Retry" }).click();
+    await expect(notice).toBeHidden();
+    await expect(fallbackClose(page)).toBeHidden();
+    await expect(page.locator("iframe")).toHaveCount(1);
+    expect(state.loads).toBe(2);
+    await page.clock.runFor(12_000);
+    await expect(notice).toBeHidden();
+  });
+
+  test("including the script twice draws one widget and one frame", async ({
+    page,
+  }) => {
+    const path = await hostPage(page, SCRIPT + SCRIPT);
+    const state = await visit(page, { path });
+    await expect(bubble(page)).toHaveCount(1);
+    await bubble(page).click();
+    await expect(chat(page).getByLabel("Message")).toBeVisible();
+    await expect(page.locator("iframe")).toHaveCount(1);
+    expect(state.loads).toBe(1);
+  });
+
+  // The page can always hide <html> or <body>, and the widget with it. What the shadow boundary
+  // guarantees is that rules matching the widget's own element or its contents have no effect.
+  test("page styles do not reach the widget", async ({ page }) => {
+    const path = await hostPage(
+      page,
+      `<style>
+* { display: none !important; opacity: 0 !important; --rozo-agent-top: 300px !important; --top: 300px !important }
+html, body { display: block !important; opacity: 1 !important }
+div, button, iframe { transform: scale(.1) !important; width: 5px !important }
+</style>${SCRIPT}`,
+    );
+    await visit(page, { path });
+    await expect
+      .poll(() => bubble(page).boundingBox())
+      .toEqual({ x: 1200, y: 720, width: 60, height: 60 });
+    await bubble(page).click();
+    await expect
+      .poll(() => panel(page).boundingBox())
+      .toEqual({ x: 844, y: 16, width: 420, height: 768 });
+  });
+
+  test("works on a page whose CSP forbids inline styles", async ({ page }) => {
+    const path = await hostPage(page, SCRIPT, STRICT_CSP);
+    await visit(page, { path });
+    await expect(bubble(page)).toBeVisible();
+    await expect(page.locator('[role="dialog"]')).toBeHidden();
+    await expect
+      .poll(() => bubble(page).boundingBox())
+      .toEqual({ x: 1200, y: 720, width: 60, height: 60 });
+    await bubble(page).click();
+    await expect(chat(page).getByLabel("Message")).toBeVisible();
+    await expect
+      .poll(() => panel(page).boundingBox())
+      .toEqual({ x: 844, y: 16, width: 420, height: 768 });
+  });
+
+  for (const csp of [undefined, STRICT_CSP])
+    test(`without constructed stylesheets, ${csp ? "a strict CSP means no widget" : "a style element is used"}`, async ({
+      page,
+    }) => {
+      await page.addInitScript(() => {
+        delete (ShadowRoot.prototype as Partial<ShadowRoot>)
+          .adoptedStyleSheets;
+      });
+      const path = await hostPage(page, SCRIPT, csp);
+      await visit(page, { path });
+      if (csp) {
+        await expect(page.locator("button")).toHaveCount(0);
+        await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+      } else {
+        await bubble(page).click();
+        await expect
+          .poll(() => panel(page).boundingBox())
+          .toEqual({ x: 844, y: 16, width: 420, height: 768 });
+      }
+    });
+});
+
+test.describe("mobile", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("the panel is full screen and always has the loader's close control", async ({
+    page,
+  }) => {
+    await visit(page);
+    await bubble(page).click();
+    await expect(page.locator("[data-ready]")).toHaveCount(1);
+    await expect
+      .poll(() => panel(page).boundingBox())
+      .toEqual({ x: 0, y: 0, width: 390, height: 844 });
+    // The bar sits above the frame, so it cannot cover the frame's own controls.
+    expect(await page.locator("iframe").boundingBox()).toEqual({
+      x: 0,
+      y: 36,
+      width: 390,
+      height: 808,
+    });
+    await fallbackClose(page).click();
+    await expect(panel(page)).toBeHidden();
+    await expect(bubble(page)).toBeFocused();
+  });
+
+  test("focus stays in the full-screen panel and the page is restored on close", async ({
+    page,
+  }) => {
+    const path = await hostPage(
+      page,
+      `<button id="behind">Behind</button><div id="already" inert></div>${SCRIPT}`,
+    );
+    await visit(page, { path });
+    await bubble(page).click();
+    await expect(chat(page).getByLabel("Message")).toBeVisible();
+    const behind = page.locator("#behind");
+    for (let i = 0; i < 8; i += 1) {
+      await page.keyboard.press("Tab");
+      await expect(behind).not.toBeFocused();
+    }
+    await behind.evaluate((node) => node.focus());
+    await expect(behind).not.toBeFocused();
+    // Without inert (older browsers, or a node added later) focus is sent back.
+    await page.evaluate(() => {
+      const late = document.createElement("button");
+      late.id = "late";
+      document.body.append(late);
+      late.focus();
+    });
+    await expect(page.locator("#late")).not.toBeFocused();
+    await expect(panel(page)).toBeFocused();
+
+    await fallbackClose(page).click();
+    await expect(behind).not.toHaveAttribute("inert");
+    await expect(page.locator("#already")).toHaveAttribute("inert");
+    await behind.focus();
+    await expect(behind).toBeFocused();
+  });
+
+  test("scroll styles come back exactly, unless the page changed them", async ({
+    page,
+  }) => {
+    await visit(page);
+    const styles = () =>
+      page.evaluate(() =>
+        [document.documentElement, document.body].map((node) =>
+          ["overflow-x", "overflow-y"].map((name) =>
+            `${node.style.getPropertyValue(name)} ${node.style.getPropertyPriority(name)}`.trim(),
+          ),
+        ),
+      );
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty(
+        "overflow-y",
+        "scroll",
+        "important",
+      );
+      document.body.style.setProperty("overflow-x", "clip");
+    });
+    const before = await styles();
+    expect(before).toEqual([
+      ["", "scroll important"],
+      ["clip", ""],
+    ]);
+    const locked = ["hidden important", "hidden important"];
+    await bubble(page).click();
+    expect(await styles()).toEqual([locked, locked]);
+    await fallbackClose(page).click();
+    expect(await styles()).toEqual(before);
+
+    await bubble(page).click();
+    await page.evaluate(() =>
+      document.body.style.setProperty("overflow-y", "auto"),
+    );
+    await fallbackClose(page).click();
+    expect(await styles()).toEqual([before[0], ["clip", "auto"]]);
+
+    const inline = () => page.evaluate(() => document.body.style.overflow);
+    await page.evaluate(() => {
+      document.body.style.cssText = "--x: auto; overflow: var(--x)";
+    });
+    await bubble(page).click();
+    expect(await inline()).toBe("hidden");
+    await fallbackClose(page).click();
+    expect(await inline()).toBe("var(--x)");
+  });
+
+  test("the panel follows the visual viewport when the keyboard opens", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const fake = Object.assign(new EventTarget(), {
+        width: 390,
+        height: 844,
+        offsetTop: 0,
+        offsetLeft: 0,
+        scale: 1,
+      });
+      Object.defineProperty(window, "visualViewport", { value: fake });
+    });
+    await visit(page);
+    await bubble(page).click();
+    const resize = (height: number, offsetTop: number) =>
+      page.evaluate(
+        (next) => {
+          Object.assign(window.visualViewport!, next);
+          window.visualViewport!.dispatchEvent(new Event("resize"));
+        },
+        { height, offsetTop },
+      );
+    await resize(500, 40);
+    await expect
+      .poll(() => panel(page).boundingBox())
+      .toEqual({ x: 0, y: 40, width: 390, height: 500 });
+    await resize(790, 0); // smaller than any keyboard: a browser toolbar
+    await expect
+      .poll(() => panel(page).boundingBox())
+      .toEqual({ x: 0, y: 0, width: 390, height: 790 });
+    await resize(844, 0);
+    await expect
+      .poll(() => panel(page).boundingBox())
+      .toEqual({ x: 0, y: 0, width: 390, height: 844 });
+  });
 });

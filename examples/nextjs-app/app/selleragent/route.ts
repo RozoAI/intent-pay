@@ -5,7 +5,7 @@ export function GET() {
       "Content-Type": "text/html; charset=utf-8",
       "X-Robots-Tag": "noindex, nofollow",
       "Referrer-Policy": "no-referrer",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; frame-src https://rozo.ai; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     },
   });
 }
@@ -24,10 +24,12 @@ h1 span{color:#5465e9}
 .art{display:flex;align-items:center;gap:5px;transform:rotate(-10deg);padding-bottom:8px}
 .art i{width:clamp(24px,6vw,53px);aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 30% 22%,#dce8ff,#8ba3ff 29%,#5147e6 69%,#aaaaff);box-shadow:0 14px 15px -8px #555bed4d}
 .art i:nth-child(2){transform:translateY(-35%)}
+code{max-width:calc(100vw - 40px);padding:12px 16px;border-radius:12px;background:#fff;color:#525870;font:13px/1.5 ui-monospace,Menlo,monospace;text-align:center;overflow-wrap:anywhere}
 </style>
 <main>
   <div class="art" aria-hidden="true"><i></i><i></i><i></i></div>
   <h1>Seller agent.<br><span>For chats.</span></h1>
+  <code>&lt;script src="https://demo.rozo.ai/selleragent/embed.js" defer&gt;&lt;/script&gt;</code>
 </main>
 <script src="/selleragent/embed.js" defer></script>
 </html>`;
