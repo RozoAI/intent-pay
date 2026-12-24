@@ -1,8 +1,9 @@
 // Rozo chat widget: <script src="https://demo.rozo.ai/selleragent/embed.js" defer></script>
 // Draws a chat button and, on the first click, a cross-origin frame with the chat.
 //
-// Reads: viewport size, scroll position, focus events and, while full screen, the inline overflow
-// and inert state it is about to change. No page text, form values, cookies, storage, script
+// Reads: the page's host name and path (to pick the frame's address), viewport size, scroll
+// position, focus events and, while full screen, the inline overflow and inert state it is about to
+// change. No page text, form values, cookies, storage, script
 // attributes or configuration globals.
 // Writes: its own element at the end of <body>; one global Symbol, so a second include does nothing;
 // and, only while the panel is full screen, inline overflow-x/overflow-y on <html> and <body> and
@@ -11,12 +12,26 @@
 (() => {
   "use strict";
   const FRAME_ORIGIN = "https://rozo.ai";
-  const FRAME_URL = FRAME_ORIGIN + "/agent-embed";
+  const FRAME_URL = FRAME_ORIGIN + "/agent-embed/h/" + frameEntry();
   const CHAT_URL = FRAME_ORIGIN + "/chat";
   const READY_TIMEOUT_MS = 10000;
   const LOADED = Symbol.for("rozo.agent-chat.loaded");
   if (window[LOADED]) return;
   window[LOADED] = true;
+
+  // Each site has its own frame address, which only that site may embed. An address rozo.ai does not
+  // know is a 404, and the panel then shows its "failed to load" notice.
+  function frameEntry() {
+    const name = location.hostname.toLowerCase();
+    if (
+      ["demo.rozo.ai", "localhost", "127.0.0.1"].includes(name) &&
+      /^\/selleragent\/bitgifty-preview\/?$/.test(location.pathname)
+    )
+      return "bitgifty-preview";
+    const valid =
+      name.length <= 253 && /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(name);
+    return valid ? name : "unknown";
+  }
 
   const CSS = `
 :host{all:initial!important}
@@ -92,7 +107,9 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     frame = el("iframe", {
       title: "Rozo chat",
       sandbox:
-        "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox",
+        "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox " +
+        // Lets a tap in the chat open a wallet app on phones.
+        "allow-top-navigation-by-user-activation",
       allow: "clipboard-write",
       referrerpolicy: "no-referrer",
       src: FRAME_URL,
