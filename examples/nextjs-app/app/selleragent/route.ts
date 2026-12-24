@@ -29,7 +29,7 @@ code{max-width:calc(100vw - 40px);padding:12px 16px;border-radius:12px;backgroun
 <main>
   <div class="art" aria-hidden="true"><i></i><i></i><i></i></div>
   <h1>Seller agent.<br><span>For chats.</span></h1>
-  <code>&lt;script src="https://demo.rozo.ai/selleragent/embed.js" defer&gt;&lt;/script&gt;</code>
+  <code>&lt;script src="https://rozo.ai/seller/embed.js" defer&gt;&lt;/script&gt;</code>
 </main>
 <script src="/selleragent/embed.js" defer></script>
 </html>`;
