@@ -1,15 +1,19 @@
 // Rozo chat widget: <script src="https://demo.rozo.ai/selleragent/embed.js" defer></script>
-// Draws a chat button and, on the first click, a cross-origin frame with the chat. It reads nothing
-// from the page, stores nothing, takes no configuration and sends nothing to the frame.
+// Draws a chat button and, on the first click, a cross-origin frame with the chat.
+//
+// Reads: viewport size, scroll position, focus events and, while full screen, the inline overflow
+// and inert state it is about to change. No page text, form values, cookies, storage, script
+// attributes or configuration globals.
+// Writes: its own element at the end of <body>; one global Symbol, so a second include does nothing;
+// and, only while the panel is full screen, inline overflow-x/overflow-y on <html> and <body> and
+// `inert` on the other children of <body>. Those are undone on close.
+// Network: the frame is its only request. It listens for the frame's messages and sends none.
 (() => {
   "use strict";
   const FRAME_ORIGIN = "https://rozo.ai";
   const FRAME_URL = FRAME_ORIGIN + "/agent-embed";
   const CHAT_URL = FRAME_ORIGIN + "/chat";
   const READY_TIMEOUT_MS = 10000;
-  // Shrinkage of the visual viewport beyond this is a soft keyboard, not a browser toolbar.
-  const KEYBOARD_MIN_PX = 120;
-
   const LOADED = Symbol.for("rozo.agent-chat.loaded");
   if (window[LOADED]) return;
   window[LOADED] = true;
@@ -24,28 +28,34 @@ button:focus-visible,a:focus-visible{outline:3px solid #809aff;outline-offset:3p
 .bubble,.panel{position:fixed;z-index:2147483647}
 .bubble{right:calc(20px + env(safe-area-inset-right,0px));bottom:calc(20px + env(safe-area-inset-bottom,0px));width:60px;height:60px;padding:0;border-radius:50%;color:#fff;background:linear-gradient(140deg,#7484ff,#3524ba);box-shadow:0 8px 28px #332cd442}
 .bubble svg{display:block;width:30px;height:30px;margin:auto}
-.panel{top:16px;right:16px;bottom:16px;width:420px;overflow:hidden;border-radius:20px;background:#fff;box-shadow:0 20px 80px #19214b4d;outline:none}
-.panel.closed{visibility:hidden;pointer-events:none}
-iframe{display:block;width:100%;height:100%;border:0}
-.close{position:absolute;z-index:2;top:calc(10px + var(--top,0px));right:calc(10px + var(--right,0px));width:40px;height:40px;padding:0;border-radius:50%;color:#11172d;background:#eef0f7;font-size:24px;line-height:40px;text-align:center}
+.panel{--rozo-agent-top:0px;--rozo-agent-height:100vh;--rozo-agent-covered:0px;display:flex;flex-direction:column;top:16px;right:16px;bottom:16px;width:420px;overflow:hidden;border-radius:20px;background:#fff;box-shadow:0 20px 80px #19214b4d;outline:none}
+@supports (height:100dvh){.panel{--rozo-agent-height:100dvh}}
+.panel[hidden]{display:flex!important;visibility:hidden;pointer-events:none}
+iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
+.bar{position:absolute;z-index:2;top:10px;right:10px}
+.panel[data-ready] .bar{display:none}
+.close{display:block;width:40px;height:40px;padding:0;border-radius:50%;color:#11172d;background:#eef0f7;font-size:24px;line-height:40px;text-align:center}
 .notice{position:absolute;z-index:1;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;background:#fff;color:#11172d;font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;text-align:center}
 .notice p{margin:0}
 .notice button{padding:12px 22px;border-radius:22px;color:#fff;background:#433bd1}
 .notice a{color:#433bd1;text-underline-offset:3px}
 @media (max-width:639.98px){
-.panel{--top:env(safe-area-inset-top,0px);--right:env(safe-area-inset-right,0px);top:0;right:0;bottom:auto;left:0;width:100%;height:100vh;height:100dvh;border-radius:0;box-shadow:none;padding:var(--top) var(--right) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
-.panel.keyboard{padding-bottom:0}
+.panel{top:var(--rozo-agent-top);right:0;bottom:auto;left:0;width:100%;height:var(--rozo-agent-height);border-radius:0;box-shadow:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) max(0px,env(safe-area-inset-bottom,0px) - var(--rozo-agent-covered)) env(safe-area-inset-left,0px)}
+.bar,.panel[data-ready] .bar{position:relative;top:auto;right:auto;display:flex;flex:none;justify-content:flex-end;height:36px;background:#fff}
+.close{width:48px;height:36px;border-radius:0;background:none;line-height:36px}
+.close:focus-visible{outline-offset:-3px}
 }
 @media (prefers-reduced-motion:no-preference){
-.panel:not(.closed){animation:open .18s ease-out}
+.panel:not([hidden]){animation:rozo-agent-open .18s ease-out}
 .bubble{transition:transform .15s}
 .bubble:hover{transform:translateY(-2px)}
-@keyframes open{from{opacity:0;transform:translateY(12px)}}
+@keyframes rozo-agent-open{from{opacity:0;transform:translateY(12px)}}
 }`;
 
   const narrow = window.matchMedia("(max-width:639.98px)");
   const viewport = window.visualViewport;
-  let bubble, panel, closeButton, notice, root, frame, timer, unlockScroll;
+  let host, root, bubble, panel, closeButton, notice, viewportStyle;
+  let frame, timer, releasePage;
   let open = false;
   let ready = false;
 
@@ -78,7 +88,7 @@ iframe{display:block;width:100%;height:100%;border:0}
     if (frame) frame.remove();
     ready = false;
     notice.hidden = true;
-    closeButton.hidden = false;
+    panel.removeAttribute("data-ready");
     frame = el("iframe", {
       title: "Rozo chat",
       sandbox:
@@ -87,7 +97,7 @@ iframe{display:block;width:100%;height:100%;border:0}
       referrerpolicy: "no-referrer",
       src: FRAME_URL,
     });
-    panel.prepend(frame);
+    panel.insertBefore(frame, notice);
     timer = setTimeout(() => {
       notice.hidden = false;
     }, READY_TIMEOUT_MS);
@@ -97,64 +107,117 @@ iframe{display:block;width:100%;height:100%;border:0}
     clearTimeout(timer);
     ready = true;
     const focused = root.activeElement;
-    const losesFocus = focused === closeButton || notice.contains(focused);
     notice.hidden = true;
-    closeButton.hidden = true;
-    if (losesFocus && open) panel.focus({ preventScroll: true });
+    panel.setAttribute("data-ready", "");
+    // The focused control may just have disappeared.
+    if (open && focused && !focused.getClientRects().length) focusPanel();
   }
 
+  function focusPanel() {
+    panel.focus({ preventScroll: true });
+  }
+
+  // Returns a function that puts back each value, unless the page has changed it in the meantime.
   function lockScroll() {
     const { scrollX, scrollY } = window;
-    const saved = [document.documentElement, document.body].map(({ style }) => {
-      const value = style.getPropertyValue("overflow");
-      const priority = style.getPropertyPriority("overflow");
-      style.setProperty("overflow", "hidden", "important");
-      return () => {
-        if (value) style.setProperty("overflow", value, priority);
-        else style.removeProperty("overflow");
-      };
-    });
+    const properties = ["overflow-x", "overflow-y"];
+    const read = (style, name) => [
+      style.getPropertyValue(name),
+      style.getPropertyPriority(name),
+    ];
+    const write = (style, name, [value, priority]) =>
+      value
+        ? style.setProperty(name, value, priority)
+        : style.removeProperty(name);
+    const isOurs = (style, name) =>
+      read(style, name).join() === "hidden,important";
+    const restores = [document.documentElement, document.body].map(
+      ({ style }) => {
+        const shorthand = read(style, "overflow");
+        const saved = properties.map((name) => read(style, name));
+        for (const name of properties)
+          style.setProperty(name, "hidden", "important");
+        return () => {
+          const ours = properties.map((name) => isOurs(style, name));
+          properties.forEach((name, index) => {
+            if (ours[index]) write(style, name, saved[index]);
+          });
+          // "overflow: var(--x)" can only be read, and put back, as the shorthand.
+          if (shorthand[0] && !saved[0][0] && ours.every(Boolean))
+            write(style, "overflow", shorthand);
+        };
+      },
+    );
     return () => {
-      saved.forEach((restore) => restore());
+      restores.forEach((restore) => restore());
       // Focusing a field in the frame can scroll the page underneath on iOS.
       if (window.scrollX !== scrollX || window.scrollY !== scrollY)
         window.scrollTo({ left: scrollX, top: scrollY, behavior: "instant" });
     };
   }
 
-  // Scroll lock and keyboard tracking apply only while the panel is open full screen.
+  // Browsers without `inert` rely on this alone; elsewhere it covers nodes added while open.
+  let refocusing = false;
+  function keepFocus(event) {
+    if (refocusing || event.target === host) return;
+    refocusing = true;
+    focusPanel();
+    refocusing = false;
+  }
+
+  function holdPage() {
+    const unlockScroll = lockScroll();
+    const inerted = [...document.body.children].filter(
+      (node) => node !== host && node.inert === false,
+    );
+    for (const node of inerted) node.inert = true;
+    document.addEventListener("focusin", keepFocus);
+    return () => {
+      document.removeEventListener("focusin", keepFocus);
+      for (const node of inerted) node.inert = false;
+      unlockScroll();
+    };
+  }
+
+  // The page is held, and the visual viewport followed, only while the panel is open full screen.
   function layout() {
     const fullScreen = open && narrow.matches;
-    if (fullScreen && !unlockScroll) unlockScroll = lockScroll();
-    if (!fullScreen && unlockScroll) {
-      unlockScroll();
-      unlockScroll = undefined;
+    if (fullScreen && !releasePage) {
+      releasePage = holdPage();
+      panel.setAttribute("aria-modal", "true");
     }
-    const keyboard =
-      fullScreen &&
-      !!viewport &&
-      Math.abs(viewport.scale - 1) < 0.05 &&
-      document.documentElement.clientHeight - viewport.height > KEYBOARD_MIN_PX;
-    panel.classList.toggle("keyboard", keyboard);
-    panel.style.top = keyboard ? viewport.offsetTop + "px" : "";
-    panel.style.height = keyboard ? viewport.height + "px" : "";
+    if (!fullScreen && releasePage) {
+      releasePage();
+      releasePage = undefined;
+      panel.removeAttribute("aria-modal");
+    }
+    const set = (name, value) =>
+      fullScreen
+        ? viewportStyle.setProperty("--rozo-agent-" + name, value + "px")
+        : viewportStyle.removeProperty("--rozo-agent-" + name);
+    if (!viewport) return;
+    const { offsetTop, height } = viewport;
+    set("top", offsetTop);
+    set("height", height);
+    // What the keyboard covers already includes the bottom safe area.
+    set("covered", Math.max(0, window.innerHeight - offsetTop - height));
   }
 
   function show() {
     if (open) return;
     open = true;
     if (!frame) loadFrame();
-    panel.classList.remove("closed");
+    panel.hidden = false;
     bubble.hidden = true;
     bubble.setAttribute("aria-expanded", "true");
     layout();
-    panel.focus({ preventScroll: true });
+    focusPanel();
   }
 
   function hide() {
     if (!open) return;
     open = false;
-    panel.classList.add("closed");
+    panel.hidden = true;
     bubble.hidden = false;
     bubble.setAttribute("aria-expanded", "false");
     layout();
@@ -173,8 +236,37 @@ iframe{display:block;width:100%;height:100%;border:0}
     }
   }
 
-  function start() {
+  // A constructed sheet is not subject to the page's style-src; a <style> element is, and has no
+  // sheet when it is blocked. Returns undefined when neither works.
+  function applyStyles() {
+    if ("adoptedStyleSheets" in root) {
+      try {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(CSS);
+        root.adoptedStyleSheets = [sheet];
+        return sheet;
+      } catch (_error) {
+        // Fall through to the <style> element.
+      }
+    }
     const style = el("style", {}, CSS);
+    root.append(style);
+    return style.sheet || undefined;
+  }
+
+  function start() {
+    host = document.createElement("div");
+    root = host.attachShadow({ mode: "open" });
+    document.body.append(host);
+    const sheet = applyStyles();
+    if (!sheet) {
+      host.remove();
+      return;
+    }
+    const last = sheet.cssRules.length;
+    sheet.insertRule(".panel{}", last);
+    viewportStyle = sheet.cssRules[last].style;
+
     bubble = el(
       "button",
       {
@@ -206,24 +298,26 @@ iframe{display:block;width:100%;height:100%;border:0}
     panel = el(
       "div",
       {
-        class: "panel closed",
+        class: "panel",
+        hidden: "",
         role: "dialog",
         "aria-label": "Chat",
         tabindex: "-1",
       },
+      el("div", { class: "bar" }, closeButton),
       notice,
-      closeButton,
     );
 
     bubble.addEventListener("click", show);
     closeButton.addEventListener("click", hide);
     retry.addEventListener("click", () => {
       loadFrame();
-      panel.focus({ preventScroll: true });
+      focusPanel();
     });
     window.addEventListener("message", onMessage);
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !event.defaultPrevented) hide();
+    // On the shadow root, so only keys pressed inside the widget arrive here.
+    root.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") hide();
     });
     window.addEventListener("resize", layout);
     if (viewport) {
@@ -231,10 +325,7 @@ iframe{display:block;width:100%;height:100%;border:0}
       viewport.addEventListener("scroll", layout);
     }
 
-    const host = document.createElement("div");
-    root = host.attachShadow({ mode: "open" });
-    root.append(style, bubble, panel);
-    document.body.append(host);
+    root.append(bubble, panel);
   }
 
   if (document.body) start();

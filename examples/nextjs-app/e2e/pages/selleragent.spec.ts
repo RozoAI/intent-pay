@@ -16,21 +16,38 @@ for (const button of document.querySelectorAll("button"))
 if (${signalsReady}) send("rozo-agent:ready");
 </script>`;
 
-/** Opens the page with the fake frame; returns a counter of frame loads. */
-async function visit(page: Page, { ready = true } = {}) {
+/** Opens a page with the fake frame; returns the frame loads and any request to rozo.ai. */
+async function visit(page: Page, { ready = true, path = "/selleragent" } = {}) {
   const state = { ready, loads: 0, urls: [] as string[] };
-  await page.route(/^https:\/\/([^/]+\.)?rozo\.ai\//, async (route) => {
-    state.urls.push(route.request().url());
-    if (route.request().url() !== FRAME_URL) return route.abort();
+  page.on("request", (request) => {
+    if (new URL(request.url()).hostname.endsWith("rozo.ai"))
+      state.urls.push(request.url());
+  });
+  await page.route(FRAME_URL, async (route) => {
     state.loads += 1;
     await route.fulfill({
       contentType: "text/html",
       body: fakeFrame(state.ready),
     });
   });
-  await page.goto("/selleragent");
+  await page.goto(path);
   return state;
 }
+
+/** Serves a stand-in for somebody else's page that includes the script. */
+async function hostPage(page: Page, html: string, csp?: string) {
+  await page.route("**/test-host", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      headers: csp ? { "Content-Security-Policy": csp } : {},
+      body: `<!doctype html><meta name="viewport" content="width=device-width">${html}`,
+    }),
+  );
+  return "/test-host";
+}
+const SCRIPT = '<script src="/selleragent/embed.js" defer></script>';
+const STRICT_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self'; frame-src https://rozo.ai";
 
 const bubble = (page: Page) =>
   page.getByRole("button", { name: "Chat", exact: true });
@@ -121,10 +138,17 @@ test.describe("desktop", () => {
     expect(state.loads).toBe(1);
   });
 
-  test("Escape in the host page closes the panel", async ({ page }) => {
-    await visit(page);
+  test("Escape closes the panel only when focus is in the widget", async ({
+    page,
+  }) => {
+    const path = await hostPage(page, `<input aria-label="Host">${SCRIPT}`);
+    await visit(page, { path });
     await bubble(page).click();
     await expect(panel(page)).toBeFocused();
+    await page.getByLabel("Host").focus();
+    await page.keyboard.press("Escape");
+    await expect(panel(page)).toBeVisible();
+    await panel(page).focus();
     await page.keyboard.press("Escape");
     await expect(panel(page)).toBeHidden();
     await expect(bubble(page)).toBeFocused();
@@ -210,39 +234,180 @@ test.describe("desktop", () => {
     await expect(notice).toBeHidden();
   });
 
-  test("including the script twice draws one widget", async ({ page }) => {
-    await visit(page);
-    await expect(bubble(page)).toBeVisible();
-    await page.addScriptTag({ url: "/selleragent/embed.js" });
+  test("including the script twice draws one widget and one frame", async ({
+    page,
+  }) => {
+    const path = await hostPage(page, SCRIPT + SCRIPT);
+    const state = await visit(page, { path });
     await expect(bubble(page)).toHaveCount(1);
+    await bubble(page).click();
+    await expect(chat(page).getByLabel("Message")).toBeVisible();
+    await expect(page.locator("iframe")).toHaveCount(1);
+    expect(state.loads).toBe(1);
   });
+
+  // The page can always hide <html> or <body>, and the widget with it. What the shadow boundary
+  // guarantees is that rules matching the widget's own element or its contents have no effect.
+  test("page styles do not reach the widget", async ({ page }) => {
+    const path = await hostPage(
+      page,
+      `<style>
+* { display: none !important; opacity: 0 !important; --rozo-agent-top: 300px !important; --top: 300px !important }
+html, body { display: block !important; opacity: 1 !important }
+div, button, iframe { transform: scale(.1) !important; width: 5px !important }
+</style>${SCRIPT}`,
+    );
+    await visit(page, { path });
+    await expect
+      .poll(() => bubble(page).boundingBox())
+      .toEqual({ x: 1200, y: 720, width: 60, height: 60 });
+    await bubble(page).click();
+    await expect
+      .poll(() => panel(page).boundingBox())
+      .toEqual({ x: 844, y: 16, width: 420, height: 768 });
+  });
+
+  test("works on a page whose CSP forbids inline styles", async ({ page }) => {
+    const path = await hostPage(page, SCRIPT, STRICT_CSP);
+    await visit(page, { path });
+    await expect(bubble(page)).toBeVisible();
+    await expect(page.locator('[role="dialog"]')).toBeHidden();
+    await expect
+      .poll(() => bubble(page).boundingBox())
+      .toEqual({ x: 1200, y: 720, width: 60, height: 60 });
+    await bubble(page).click();
+    await expect(chat(page).getByLabel("Message")).toBeVisible();
+    await expect
+      .poll(() => panel(page).boundingBox())
+      .toEqual({ x: 844, y: 16, width: 420, height: 768 });
+  });
+
+  for (const csp of [undefined, STRICT_CSP])
+    test(`without constructed stylesheets, ${csp ? "a strict CSP means no widget" : "a style element is used"}`, async ({
+      page,
+    }) => {
+      await page.addInitScript(() => {
+        delete (ShadowRoot.prototype as Partial<ShadowRoot>)
+          .adoptedStyleSheets;
+      });
+      const path = await hostPage(page, SCRIPT, csp);
+      await visit(page, { path });
+      if (csp) {
+        await expect(page.locator("button")).toHaveCount(0);
+        await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+      } else {
+        await bubble(page).click();
+        await expect
+          .poll(() => panel(page).boundingBox())
+          .toEqual({ x: 844, y: 16, width: 420, height: 768 });
+      }
+    });
 });
 
 test.describe("mobile", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("the panel is full screen and locks page scroll only while open", async ({
+  test("the panel is full screen and always has the loader's close control", async ({
     page,
   }) => {
-    await visit(page, { ready: false });
-    const overflow = () =>
-      page.evaluate(() => [
-        document.documentElement.style.overflow,
-        document.body.style.overflow,
-      ]);
-    await page.evaluate(() => {
-      document.body.style.overflow = "auto";
-    });
+    await visit(page);
     await bubble(page).click();
+    await expect(page.locator("[data-ready]")).toHaveCount(1);
     await expect
       .poll(() => panel(page).boundingBox())
       .toEqual({ x: 0, y: 0, width: 390, height: 844 });
-    expect(await overflow()).toEqual(["hidden", "hidden"]);
-
-    // The frame is not ready, so the loader's own button is the way out.
+    // The bar sits above the frame, so it cannot cover the frame's own controls.
+    expect(await page.locator("iframe").boundingBox()).toEqual({
+      x: 0,
+      y: 36,
+      width: 390,
+      height: 808,
+    });
     await fallbackClose(page).click();
     await expect(panel(page)).toBeHidden();
-    expect(await overflow()).toEqual(["", "auto"]);
+    await expect(bubble(page)).toBeFocused();
+  });
+
+  test("focus stays in the full-screen panel and the page is restored on close", async ({
+    page,
+  }) => {
+    const path = await hostPage(
+      page,
+      `<button id="behind">Behind</button><div id="already" inert></div>${SCRIPT}`,
+    );
+    await visit(page, { path });
+    await bubble(page).click();
+    await expect(chat(page).getByLabel("Message")).toBeVisible();
+    const behind = page.locator("#behind");
+    for (let i = 0; i < 8; i += 1) {
+      await page.keyboard.press("Tab");
+      await expect(behind).not.toBeFocused();
+    }
+    await behind.evaluate((node) => node.focus());
+    await expect(behind).not.toBeFocused();
+    // Without inert (older browsers, or a node added later) focus is sent back.
+    await page.evaluate(() => {
+      const late = document.createElement("button");
+      late.id = "late";
+      document.body.append(late);
+      late.focus();
+    });
+    await expect(page.locator("#late")).not.toBeFocused();
+    await expect(panel(page)).toBeFocused();
+
+    await fallbackClose(page).click();
+    await expect(behind).not.toHaveAttribute("inert");
+    await expect(page.locator("#already")).toHaveAttribute("inert");
+    await behind.focus();
+    await expect(behind).toBeFocused();
+  });
+
+  test("scroll styles come back exactly, unless the page changed them", async ({
+    page,
+  }) => {
+    await visit(page);
+    const styles = () =>
+      page.evaluate(() =>
+        [document.documentElement, document.body].map((node) =>
+          ["overflow-x", "overflow-y"].map((name) =>
+            `${node.style.getPropertyValue(name)} ${node.style.getPropertyPriority(name)}`.trim(),
+          ),
+        ),
+      );
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty(
+        "overflow-y",
+        "scroll",
+        "important",
+      );
+      document.body.style.setProperty("overflow-x", "clip");
+    });
+    const before = await styles();
+    expect(before).toEqual([
+      ["", "scroll important"],
+      ["clip", ""],
+    ]);
+    const locked = ["hidden important", "hidden important"];
+    await bubble(page).click();
+    expect(await styles()).toEqual([locked, locked]);
+    await fallbackClose(page).click();
+    expect(await styles()).toEqual(before);
+
+    await bubble(page).click();
+    await page.evaluate(() =>
+      document.body.style.setProperty("overflow-y", "auto"),
+    );
+    await fallbackClose(page).click();
+    expect(await styles()).toEqual([before[0], ["clip", "auto"]]);
+
+    const inline = () => page.evaluate(() => document.body.style.overflow);
+    await page.evaluate(() => {
+      document.body.style.cssText = "--x: auto; overflow: var(--x)";
+    });
+    await bubble(page).click();
+    expect(await inline()).toBe("hidden");
+    await fallbackClose(page).click();
+    expect(await inline()).toBe("var(--x)");
   });
 
   test("the panel follows the visual viewport when the keyboard opens", async ({
@@ -272,6 +437,10 @@ test.describe("mobile", () => {
     await expect
       .poll(() => panel(page).boundingBox())
       .toEqual({ x: 0, y: 40, width: 390, height: 500 });
+    await resize(790, 0); // smaller than any keyboard: a browser toolbar
+    await expect
+      .poll(() => panel(page).boundingBox())
+      .toEqual({ x: 0, y: 0, width: 390, height: 790 });
     await resize(844, 0);
     await expect
       .poll(() => panel(page).boundingBox())
