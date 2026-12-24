@@ -6,31 +6,45 @@ user-invocable: true
 
 # Verify an intent-pay change
 
-Run from the repo root with pnpm and Node 22 (as CI does). Keep `.env.e2e` and `.env.local` out of the checkout: the test config loads them.
+Run from the repo root with pnpm and Node 22 (as CI does).
+
+**Allow-rule.** Start every command here with `env -i` and only the variables shown, never the inherited shell environment, and exercise only the flows this skill names as mock. Anything else needs the founder.
+
+`env -i` alone is not enough here: the live API address is a constant in `packages/pay-common/src/api/base.ts` and the example's app id is a constant in `examples/nextjs-app/app/const.ts`. No variable switches the example to a test backend. So do not click through the example by hand; use the suites below.
+
+First run `ls -A examples/nextjs-app | grep '^\.env'`. It must print only `.env.example` and `.env.e2e.example`: the app and the test config load the others.
 
 ## Automated checks
 
-1. `pnpm install --frozen-lockfile`
-2. `pnpm build:common && pnpm build:pay` (the example app imports the built SDK, so rebuild after every SDK edit)
-3. `pnpm lint`
-4. `pnpm --filter @rozoai/intent-common test` and `pnpm --filter @rozoai/intent-pay test`
-5. `pnpm --filter examples/nextjs-app typecheck`
+```sh
+env -i PATH="$PATH" HOME="$HOME" pnpm install --frozen-lockfile
+env -i PATH="$PATH" HOME="$HOME" pnpm build:common
+env -i PATH="$PATH" HOME="$HOME" pnpm build:pay    # the example imports the built SDK: rebuild after every SDK edit
+env -i PATH="$PATH" HOME="$HOME" pnpm lint
+env -i PATH="$PATH" HOME="$HOME" pnpm --filter @rozoai/intent-common test
+env -i PATH="$PATH" HOME="$HOME" pnpm --filter @rozoai/intent-pay test
+env -i PATH="$PATH" HOME="$HOME" pnpm --filter examples/nextjs-app typecheck
+```
 
-## Use it in the example app
+## Mock flows in a browser
 
-1. `pnpm dev:example`, then open http://localhost:3000 and the route your change affects: `/bridge`, `/checkout` or `/deposit`.
-2. Open the payment modal, go through the changed step, go back, close and reopen it. Check desktop and phone width, and the browser console.
-3. Stop before confirming in a wallet. Creating a payment in the example calls the live API, so do not create one just to test.
+Needs Playwright Chromium and a free port 3000. Both browser suites start their own server.
 
-Then stop the dev server and run the browser gates. They use a mock wallet and no funds, and start their own server:
+```sh
+env -i PATH="$PATH" HOME="$HOME" pnpm --filter examples/nextjs-app test:gate     # every page has a spec
+env -i PATH="$PATH" HOME="$HOME" pnpm --filter examples/nextjs-app test:pages    # mock wallet
+env -i PATH="$PATH" HOME="$HOME" E2E_START_SERVER=1 E2E_REAL_API=false E2E_NATIVE_VIABILITY=false \
+  pnpm --filter examples/nextjs-app test:e2e:mocked
+```
 
-- `pnpm --filter examples/nextjs-app test:gate` (every page has a spec)
-- `pnpm --filter examples/nextjs-app test:pages` (needs Playwright Chromium)
-- `E2E_START_SERVER=1 pnpm --filter examples/nextjs-app test:e2e:mocked` for modal and payment flow changes
+- These suites create no order, but opening the modal in them still reads live quotes and options.
+- To exercise a changed step, add or extend a spec in the mocked suite. Stub the responses it needs and abort `**/payment-api/**`, as `e2e/native/deposit-catalog.spec.ts` does, so a click cannot create an order.
 
-## Not part of this recipe
+## Needs the founder
 
-- `pnpm test:e2e` and the per-route `test:e2e:*` projects spend real funds from real wallets, and `test:e2e:checkout-api` writes to the live API. They need the founder.
-- Real wallet popups and on-chain settlement are therefore unverified here. Say so when the change touches them.
+- Pressing "Create Payment" on `/checkout`: it creates a real order in the live API before any wallet confirmation. It is not part of self-verification.
+- Opening the payment modal by hand: on a phone it creates an order at once, and on desktop choosing how to pay can create one.
+- `pnpm test:e2e`, the other `test:e2e:*` projects and `test:e2e:checkout-api`: they spend real funds or write to the live API.
+- Real wallet popups and on-chain settlement stay unverified here. Say so when the change touches them.
 
 Say what you ran and what it showed. If it did not build or start, give the error.
