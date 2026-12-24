@@ -72,7 +72,13 @@ test.describe("desktop", () => {
       "Seller agent.For chats.",
     );
     await expect(page.locator("code")).toHaveText(
-      '<script src="https://demo.rozo.ai/selleragent/embed.js" defer></script>',
+      '<script src="https://rozo.ai/seller/embed.js" defer></script>',
+    );
+    // The demo itself still runs its own same-site copy.
+    await expect(page.locator("script[src]")).toHaveCount(1);
+    await expect(page.locator("script[src]")).toHaveAttribute(
+      "src",
+      "/selleragent/embed.js",
     );
     await expect(bubble(page)).toBeVisible();
     await expect(page.locator("[download]")).toHaveCount(0);

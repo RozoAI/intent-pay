@@ -1,0 +1,43 @@
+# Seller Agent integration
+
+Seller Agent is a chat panel your customers open from a bubble on your own site.
+
+## Add it
+
+Put this line before `</body>`:
+
+```html
+<script src="https://rozo.ai/seller/embed.js" defer></script>
+```
+
+There is no npm package to install, no API key and no backend change.
+
+## Enable your domain
+
+The panel is matched to your site by the host name of the page. ROZO must enable your domain first.
+
+Until then the bubble still appears, but no chat loads when it is clicked. After a short wait the panel shows "Chat failed to load." with a **Retry** button and an **Open chat in a new tab** link.
+
+## Content-Security-Policy
+
+If your site sends a Content-Security-Policy, allow `https://rozo.ai` in both directives, next to the sources you already list:
+
+```text
+script-src https://rozo.ai; frame-src https://rozo.ai
+```
+
+## What the script does on your page
+
+- Adds one element at the end of `<body>`, with the bubble and the panel inside a shadow root.
+- Loads the chat in an iframe served from `rozo.ai`, on the first click and not before.
+- Reads the page's host name and path to choose the iframe address. It does not read your site's cookies, storage, page text or form values.
+- On narrow screens the open panel fills the screen. The script then blocks scrolling and interaction with the page behind it, and restores both when the panel closes.
+
+## Remove it
+
+Delete the line.
+
+## Example
+
+- Live demo: https://demo.rozo.ai/selleragent
+- Source of this example: [`route.ts`](./route.ts). The demo loads its own same-site copy of the script; on your site, use the line above.
