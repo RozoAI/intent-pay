@@ -74,6 +74,10 @@ Example app uses local packages via workspace symlinks.
 - `examples/nextjs-app`: Playwright E2E — `pnpm test:e2e` and the many `test:e2e:*` matrix scripts
   (per route direction: evm-to-stellar, solana-to-evm, etc.). Config: `e2e/playwright.config.ts`.
 
+## Verify
+
+Before calling a change done, follow `.claude/skills/verify/SKILL.md` and report what you ran and what it showed.
+
 ## Dead code / dependency hygiene
 
 - `knip.json` (root) drives `knip` for unused exports/deps. Entry points configured there.
