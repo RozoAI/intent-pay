@@ -88,7 +88,7 @@ test.describe("desktop", () => {
 
     await expect
       .poll(() => panel(page).boundingBox())
-      .toEqual({ x: 1280 - 420 - 16, y: 16, width: 420, height: 800 - 32 });
+      .toEqual({ x: 1280 - 420, y: 0, width: 420, height: 800 });
     expect(await page.locator("main").boundingBox()).toEqual(before);
     expect(
       await page.evaluate(() => document.elementFromPoint(100, 400)?.tagName),
@@ -264,7 +264,7 @@ div, button, iframe { transform: scale(.1) !important; width: 5px !important }
     await bubble(page).click();
     await expect
       .poll(() => panel(page).boundingBox())
-      .toEqual({ x: 844, y: 16, width: 420, height: 768 });
+      .toEqual({ x: 860, y: 0, width: 420, height: 800 });
   });
 
   test("works on a page whose CSP forbids inline styles", async ({ page }) => {
@@ -279,7 +279,7 @@ div, button, iframe { transform: scale(.1) !important; width: 5px !important }
     await expect(chat(page).getByLabel("Message")).toBeVisible();
     await expect
       .poll(() => panel(page).boundingBox())
-      .toEqual({ x: 844, y: 16, width: 420, height: 768 });
+      .toEqual({ x: 860, y: 0, width: 420, height: 800 });
   });
 
   for (const csp of [undefined, STRICT_CSP])
@@ -299,7 +299,7 @@ div, button, iframe { transform: scale(.1) !important; width: 5px !important }
         await bubble(page).click();
         await expect
           .poll(() => panel(page).boundingBox())
-          .toEqual({ x: 844, y: 16, width: 420, height: 768 });
+          .toEqual({ x: 860, y: 0, width: 420, height: 800 });
       }
     });
 });

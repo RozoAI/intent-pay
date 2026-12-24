@@ -28,7 +28,7 @@ button:focus-visible,a:focus-visible{outline:3px solid #809aff;outline-offset:3p
 .bubble,.panel{position:fixed;z-index:2147483647}
 .bubble{right:calc(20px + env(safe-area-inset-right,0px));bottom:calc(20px + env(safe-area-inset-bottom,0px));width:60px;height:60px;padding:0;border-radius:50%;color:#fff;background:linear-gradient(140deg,#7484ff,#3524ba);box-shadow:0 8px 28px #332cd442}
 .bubble svg{display:block;width:30px;height:30px;margin:auto}
-.panel{--rozo-agent-top:0px;--rozo-agent-height:100vh;--rozo-agent-covered:0px;display:flex;flex-direction:column;top:16px;right:16px;bottom:16px;width:420px;overflow:hidden;border-radius:20px;background:#fff;box-shadow:0 20px 80px #19214b4d;outline:none}
+.panel{--rozo-agent-top:0px;--rozo-agent-height:100vh;--rozo-agent-covered:0px;display:flex;flex-direction:column;top:0;right:0;bottom:0;width:420px;overflow:hidden;border-radius:0;background:#fff;box-shadow:0 20px 80px #19214b4d;outline:none}
 @supports (height:100dvh){.panel{--rozo-agent-height:100dvh}}
 .panel[hidden]{display:flex!important;visibility:hidden;pointer-events:none}
 iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
