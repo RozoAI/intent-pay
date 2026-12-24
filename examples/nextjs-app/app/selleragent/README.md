@@ -26,6 +26,8 @@ If your site sends a Content-Security-Policy, allow `https://rozo.ai` in both di
 script-src https://rozo.ai; frame-src https://rozo.ai
 ```
 
+If your policy sets `script-src-elem`, add the source there too. If it uses `'strict-dynamic'`, give the script tag the same nonce as your other scripts; a listed source alone is not enough in that mode. The bubble's styles are applied without inline `<style>` in current browsers, so `style-src` normally needs no change.
+
 ## What the script does on your page
 
 - Adds one element at the end of `<body>`, with the bubble and the panel inside a shadow root.
