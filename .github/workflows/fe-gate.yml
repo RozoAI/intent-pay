@@ -11,9 +11,12 @@ on:
 concurrency:
   group: fe-gate-${{ github.ref }}
   cancel-in-progress: true
+permissions:
+  contents: read
+
 jobs:
   gate:
-    uses: RozoAI/fe-gate/.github/workflows/gate.yml@c83faa090649a31b6ff3d868b39b9f74a4c96ce8
+    uses: RozoAI/fe-gate/.github/workflows/gate.yml@22e766f42be2f355de9793828e3cde37db66f395
     with:
       package-manager: pnpm
       node-version: "22"
