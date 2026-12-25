@@ -479,6 +479,15 @@ const PayWithToken: React.FC = () => {
         // right away so Retry works), capped at 5 s, failed read = "unknown".
         const wallet = walletRef.current;
         const failureCount = failureCountRef.current;
+        // Read the payment id from the store, not the render closure: on a
+        // first attempt the order is hydrated inside payWithToken, so the
+        // closure still holds the pre-hydration order and the event went out
+        // without a payment_id (seen 2026-12-11).
+        const failedState = store.getState();
+        const failedPaymentId =
+          (failedState.type !== "idle" ? failedState.order?.externalId : undefined) ??
+          rozoPaymentId ??
+          order?.externalId;
         void (async () => {
           let payerCode: string | null | undefined;
           try {
@@ -495,7 +504,7 @@ const PayWithToken: React.FC = () => {
             payerCode = undefined;
           }
           capture(ROZO_EVENTS.PAYMENT_FAILED, {
-            payment_id: rozoPaymentId ?? order?.externalId,
+            payment_id: failedPaymentId,
             error_message: failure.message,
             source_chain: option.required.token.chainId,
             source_token: option.required.token.symbol,
