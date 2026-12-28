@@ -156,6 +156,64 @@ test.describe("desktop", () => {
       await expect(chat(page).getByLabel("Message")).toBeVisible();
     });
 
+  // Search of the page, attributes of the script tag, and what the frame and chat link then carry.
+  for (const [search, attribute, carried] of [
+    ["?network=celo", "", "?network=celo"],
+    ["?ref=abc&network=%63elo&email=x", "", "?network=celo"],
+    ["", 'data-network="celo"', "?network=celo"],
+    ["?network=base", 'data-network="celo"', "?network=celo"],
+    ["", 'data-network="base"', ""],
+    ["", 'data-network="Celo"', ""],
+    ["?network=Celo", "", ""],
+    ["?network=base&network=polygon", "", ""],
+    ["?ref=abc", "", ""],
+  ])
+    test(`page "${search}" with tag "${attribute}" opens the chat with "${carried}"`, async ({
+      page,
+    }) => {
+      const path = await hostPage(
+        page,
+        SCRIPT.replace("defer", `${attribute} defer`),
+      );
+      await page.route("**/test-host?*", (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html>${SCRIPT.replace("defer", `${attribute} defer`)}`,
+        }),
+      );
+      await page.route(FRAME_BASE + "*?*", (route) =>
+        route.fulfill({ contentType: "text/html", body: fakeFrame(true) }),
+      );
+      const state = await visit(page, { path: path + search });
+      expect(state.urls).toEqual([]); // the parameter alone requests nothing
+      await bubble(page).click();
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+      expect(state.urls).toEqual([FRAME_URL + carried]);
+      await expect(
+        page.locator("a", { hasText: "Open chat in a new tab" }),
+      ).toHaveAttribute("href", "https://rozo.ai/chat" + carried);
+    });
+
+  test("a page address with several networks including celo is refused", async ({
+    page,
+  }) => {
+    const state = await visit(page, {
+      path: "/selleragent?network=celo&network=base",
+    });
+    await bubble(page).click();
+    await expect(page.getByText(/names more than one network/)).toBeVisible();
+    await expect(page.locator("iframe")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+    await expect(
+      page.locator("a", { hasText: "Open chat in a new tab" }),
+    ).toHaveCount(0);
+    expect(state.urls).toEqual([]);
+    await fallbackClose(page).click();
+    await expect(panel(page)).toBeHidden();
+    await bubble(page).click();
+    await expect(page.getByText(/names more than one network/)).toBeVisible();
+  });
+
   test("the BitGifty preview page is unlisted and loads its own entry", async ({
     page,
   }) => {

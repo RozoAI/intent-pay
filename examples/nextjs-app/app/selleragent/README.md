@@ -32,8 +32,22 @@ If your policy sets `script-src-elem`, add the source there too. If it uses `'st
 
 - Adds one element at the end of `<body>`, with the bubble and the panel inside a shadow root.
 - Loads the chat in an iframe served from `rozo.ai`, on the first click and not before.
-- Reads the page's host name and path to choose the iframe address. It does not read your site's cookies, storage, page text or form values.
+- Reads the page's host name and path to choose the iframe address, and checks whether the page's `network` query parameter is `celo` (see below). It does not read your site's cookies, storage, page text or form values, and passes on no other query parameter.
 - On narrow screens the open panel fills the screen. The script then blocks scrolling and interaction with the page behind it, and restores both when the panel closes.
+
+## Celo only
+
+Open your page with `?network=celo`, or add `data-network="celo"` to the script tag to do it on every page:
+
+```html
+<script
+  src="https://rozo.ai/seller/embed.js"
+  data-network="celo"
+  defer
+></script>
+```
+
+The chat address then carries `network=celo`, which asks the chat to offer Celo only. It never adds a payment option. Any other single value is ignored. If the page address repeats `network` and one of the values is `celo`, the panel shows a message and loads no chat.
 
 ## Remove it
 
