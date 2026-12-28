@@ -1,7 +1,7 @@
 // Rozo chat widget: <script src="https://demo.rozo.ai/selleragent/embed.js" defer></script>
 // Draws a chat button and, on the first click, a cross-origin frame with the chat.
 //
-// Reads: the page's host name and path (to pick the frame's address), viewport size, scroll
+// Reads: the page's host name and path, plus network on approved origins (to pick the frame's address), viewport size, scroll
 // position, focus events and, while full screen, the inline overflow and inert state it is about to
 // change. No page text, form values, cookies, storage, script
 // attributes or configuration globals.
@@ -13,6 +13,24 @@
   "use strict";
   const FRAME_ORIGIN = "https://rozo.ai";
   const FRAME_URL = FRAME_ORIGIN + "/agent-embed/h/" + frameEntry();
+  // Standalone mirror of lib/network-restriction.ts, checked by seller-loader.test.mjs.
+  function parseNetworkRestriction(params) {
+    const values = params.getAll("network");
+    if (!values.includes("celo")) return { kind: "none" };
+    if (values.length !== 1) return { kind: "ambiguous" };
+    return { kind: "restricted", network: "celo", chainId: 42220 };
+  }
+  const restriction = [
+    "https://demo.rozo.ai",
+    "https://bitgifty.com",
+    "https://www.bitgifty.com",
+    "https://app.bitgifty.com",
+  ].includes(location.origin)
+    ? parseNetworkRestriction(new URLSearchParams(location.search))
+    : { kind: "none" };
+  const target = new URL(FRAME_URL);
+  if (restriction.kind === "restricted")
+    target.searchParams.set("network", restriction.network);
   const CHAT_URL = FRAME_ORIGIN + "/chat";
   const READY_TIMEOUT_MS = 10000;
   const LOADED = Symbol.for("rozo.agent-chat.loaded");
@@ -104,6 +122,10 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     ready = false;
     notice.hidden = true;
     panel.removeAttribute("data-ready");
+    if (restriction.kind === "ambiguous") {
+      notice.hidden = false;
+      return;
+    }
     frame = el("iframe", {
       title: "Rozo chat",
       sandbox:
@@ -112,7 +134,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
         "allow-top-navigation-by-user-activation",
       allow: "clipboard-write",
       referrerpolicy: "no-referrer",
-      src: FRAME_URL,
+      src: target.href,
     });
     panel.insertBefore(frame, notice);
     timer = setTimeout(() => {
@@ -304,13 +326,17 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     notice = el(
       "div",
       { class: "notice", role: "alert", hidden: "" },
-      el("p", {}, "Chat failed to load."),
-      retry,
-      el(
-        "a",
-        { href: CHAT_URL, target: "_blank", rel: "noopener" },
-        "Open chat in a new tab",
-      ),
+      el("p", {}, restriction.kind === "ambiguous"
+        ? "Conflicting network parameters. Open a link with one network."
+        : "Chat failed to load."),
+      ...(restriction.kind === "ambiguous" ? [] : [retry]),
+      ...(restriction.kind === "none" ? [
+        el(
+          "a",
+          { href: CHAT_URL, target: "_blank", rel: "noopener" },
+          "Open chat in a new tab",
+        ),
+      ] : []),
     );
     panel = el(
       "div",
