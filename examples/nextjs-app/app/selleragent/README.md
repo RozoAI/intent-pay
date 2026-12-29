@@ -35,6 +35,8 @@ If your policy sets `script-src-elem`, add the source there too. If it uses `'st
 - Reads the page's host name and path to choose the iframe address, and checks whether the page's `network` query parameter is `celo` (see below). It does not read your site's cookies, storage, page text or form values, and passes on no other query parameter.
 - On narrow screens the open panel fills the screen. The script then blocks scrolling and interaction with the page behind it, and restores both when the panel closes.
 
+The script relies on standard browser built-ins (`URL`, `URLSearchParams`, timers, `matchMedia`), and a page that replaces those is not supported; a page-defined global named `navigation` is tolerated.
+
 ## Celo only
 
 Open your page with `?network=celo`, or add `data-network="celo"` to the script tag to do it on every page:
