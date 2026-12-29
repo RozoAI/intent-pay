@@ -1,20 +1,28 @@
 // Rozo chat widget: <script src="https://demo.rozo.ai/selleragent/embed.js" defer></script>
 // Draws a chat button and, on the first click, a cross-origin frame with the chat.
 //
-// Reads: the page's host name and path (to pick the frame's address), viewport size, scroll
-// position, focus events and, while full screen, the inline overflow and inert state it is about to
-// change. No page text, form values, cookies, storage, script
-// attributes or configuration globals.
+// Reads: the page's host name and path (to pick the frame's address), the page's "network" query
+// parameter and this script tag's data-network attribute (only to see whether they are "celo"),
+// viewport size, scroll position, focus events and, while full screen, the inline overflow and inert
+// state it is about to change. No page text, form values, cookies, storage, other query parameters
+// or configuration globals.
 // Writes: its own element at the end of <body>; one global Symbol, so a second include does nothing;
 // and, only while the panel is full screen, inline overflow-x/overflow-y on <html> and <body> and
 // `inert` on the other children of <body>. Those are undone on close.
-// Network: the frame is its only request. It listens for the frame's messages and sends none.
+// Network: the frame is its only request, and the "new tab" link its only navigation; both are sent
+// without a Referer. It listens for the frame's messages and sends none.
 (() => {
   "use strict";
   const FRAME_ORIGIN = "https://rozo.ai";
+  // The only origins that may be told about the network restriction.
+  const OWN_ORIGINS = [FRAME_ORIGIN];
+  // Read now: document.currentScript is only set while the script first runs.
+  const TAG_NETWORK =
+    document.currentScript?.getAttribute("data-network") ?? "";
   const FRAME_URL = FRAME_ORIGIN + "/agent-embed/h/" + frameEntry();
   const CHAT_URL = FRAME_ORIGIN + "/chat";
   const READY_TIMEOUT_MS = 10000;
+  const ADDRESS_CHECK_MS = 250;
   const LOADED = Symbol.for("rozo.agent-chat.loaded");
   if (window[LOADED]) return;
   window[LOADED] = true;
@@ -31,6 +39,37 @@
     const valid =
       name.length <= 253 && /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(name);
     return valid ? name : "unknown";
+  }
+
+  // Exactly one network=celo restricts. Repeated values that include celo are ambiguous and refused.
+  // Anything else is ignored, as before. Keep in step with rozo-landing lib/network-restriction.ts.
+  function parseNetworkRestriction(params) {
+    const values = params.getAll("network");
+    if (!values.includes("celo")) return { kind: "none" };
+    if (values.length > 1) return { kind: "ambiguous" };
+    return { kind: "restricted", network: "celo", chainId: 42220 };
+  }
+
+  // Read again by sync(), never kept: a single-page site changes its address without loading this
+  // script again. data-network="celo" on the script tag holds whatever the address says.
+  function currentRestriction() {
+    const fromTag = parseNetworkRestriction(
+      new URLSearchParams({ network: TAG_NETWORK }),
+    );
+    return fromTag.kind === "restricted"
+      ? fromTag
+      : parseNetworkRestriction(new URLSearchParams(location.search));
+  }
+
+  // The address to open for the page as it is now, or null when the page's networks are ambiguous.
+  function currentAddress(address) {
+    const restriction = currentRestriction();
+    if (restriction.kind === "ambiguous") return null;
+    if (restriction.kind === "none") return address;
+    const url = new URL(address);
+    if (!OWN_ORIGINS.includes(url.origin)) return address;
+    url.searchParams.set("network", restriction.network);
+    return url.href;
   }
 
   const CSS = `
@@ -69,8 +108,11 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
 
   const narrow = window.matchMedia("(max-width:639.98px)");
   const viewport = window.visualViewport;
-  let host, root, bubble, panel, closeButton, notice, viewportStyle;
-  let frame, timer, releasePage;
+  let host, root, bubble, panel, closeButton, viewportStyle;
+  let notice, noticeText, retry, link;
+  let frame, timer, addressTimer, releasePage;
+  // What the panel was last loaded with: a frame address, null when refused, undefined before that.
+  let loaded;
   let open = false;
   let ready = false;
 
@@ -101,9 +143,19 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
   function loadFrame() {
     clearTimeout(timer);
     if (frame) frame.remove();
+    frame = undefined;
     ready = false;
-    notice.hidden = true;
     panel.removeAttribute("data-ready");
+    const src = currentAddress(FRAME_URL);
+    loaded = src;
+    // Refused: the panel shows the notice at once and no chat is loaded.
+    const refused = src === null;
+    noticeText.textContent = refused
+      ? "This link names more than one network. Open a link with a single network."
+      : "Chat failed to load.";
+    retry.hidden = link.hidden = refused;
+    notice.hidden = !refused;
+    if (refused) return;
     frame = el("iframe", {
       title: "Rozo chat",
       sandbox:
@@ -112,12 +164,24 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
         "allow-top-navigation-by-user-activation",
       allow: "clipboard-write",
       referrerpolicy: "no-referrer",
-      src: FRAME_URL,
+      src,
     });
     panel.insertBefore(frame, notice);
     timer = setTimeout(() => {
       notice.hidden = false;
     }, READY_TIMEOUT_MS);
+  }
+
+  // Brings the link, and the chat while the panel is open, in line with the page's current address.
+  // A chat opened under another restriction is replaced, not reused.
+  function sync() {
+    const href = currentAddress(CHAT_URL);
+    if (href === null) link.removeAttribute("href");
+    else if (link.getAttribute("href") !== href) link.href = href;
+    if (!open || loaded === currentAddress(FRAME_URL)) return;
+    const hadFocus = root.activeElement;
+    loadFrame();
+    if (hadFocus) focusPanel(); // it may have been in the frame just removed
   }
 
   function markReady() {
@@ -223,7 +287,9 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
   function show() {
     if (open) return;
     open = true;
-    if (!frame) loadFrame();
+    sync();
+    // For browsers without the Navigation API, where pushState sends no event. See start().
+    addressTimer = setInterval(sync, ADDRESS_CHECK_MS);
     panel.hidden = false;
     bubble.hidden = true;
     bubble.setAttribute("aria-expanded", "true");
@@ -234,6 +300,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
   function hide() {
     if (!open) return;
     open = false;
+    clearInterval(addressTimer);
     panel.hidden = true;
     bubble.hidden = false;
     bubble.setAttribute("aria-expanded", "false");
@@ -300,17 +367,24 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
       { class: "close", type: "button", "aria-label": "Close chat" },
       "\u00d7",
     );
-    const retry = el("button", { type: "button" }, "Retry");
+    retry = el("button", { type: "button" }, "Retry");
+    noticeText = el("p", {});
+    link = el(
+      "a",
+      {
+        target: "_blank",
+        // The page's address must not reach rozo.ai, whatever the page's own Referrer-Policy is.
+        rel: "noopener noreferrer",
+        referrerpolicy: "no-referrer",
+      }, // sync() sets the href
+      "Open chat in a new tab",
+    );
     notice = el(
       "div",
       { class: "notice", role: "alert", hidden: "" },
-      el("p", {}, "Chat failed to load."),
+      noticeText,
       retry,
-      el(
-        "a",
-        { href: CHAT_URL, target: "_blank", rel: "noopener" },
-        "Open chat in a new tab",
-      ),
+      link,
     );
     panel = el(
       "div",
@@ -329,8 +403,30 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     closeButton.addEventListener("click", hide);
     retry.addEventListener("click", () => {
       loadFrame();
+      sync(); // the link only: the frame was just loaded for the current address
       focusPanel();
     });
+    // Between two checks the link is brought up to date before it can be opened, copied or dragged.
+    for (const type of [
+      "mouseenter",
+      "focus",
+      "pointerdown",
+      "touchstart",
+      "dragstart",
+      "contextmenu",
+      "click",
+      "auxclick",
+    ])
+      link.addEventListener(type, sync, { passive: true });
+    // Sent as soon as the address has changed, for pushState and replaceState too. A page may have a
+    // global of its own called "navigation".
+    try {
+      const nav = window.navigation;
+      if (nav && typeof nav.addEventListener === "function")
+        nav.addEventListener("currententrychange", sync);
+    } catch {}
+    window.addEventListener("popstate", sync);
+    window.addEventListener("hashchange", sync);
     window.addEventListener("message", onMessage);
     // On the shadow root, so only keys pressed inside the widget arrive here.
     root.addEventListener("keydown", (event) => {
@@ -343,6 +439,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     }
 
     root.append(bubble, panel);
+    sync();
   }
 
   if (document.body) start();
