@@ -65,17 +65,10 @@ const navigate = (page: Page, search: string) =>
     (to) => history.pushState(null, "", location.pathname + to),
     search,
   );
-/** Where the fallback link goes when it is used now; the click itself is not followed. */
-const newTabAddress = (page: Page) =>
-  page
-    .locator("a", { hasText: "Open chat in a new tab" })
-    .evaluate((link: HTMLAnchorElement) => {
-      link.addEventListener("click", (event) => event.preventDefault(), {
-        once: true,
-      });
-      link.click();
-      return link.href;
-    });
+/** The fallback link, read as it stands: nothing here clicks or hovers it first. */
+const newTab = (page: Page) =>
+  page.locator("a", { hasText: "Open chat in a new tab" });
+const NEW_TAB = "https://rozo.ai/chat";
 
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
@@ -206,7 +199,10 @@ test.describe("desktop", () => {
       await bubble(page).click();
       await expect(chat(page).getByLabel("Message")).toBeVisible();
       expect(state.urls).toEqual([FRAME_URL + carried]);
-      expect(await newTabAddress(page)).toBe("https://rozo.ai/chat" + carried);
+      await expect(newTab(page)).toHaveAttribute(
+        "href",
+        NEW_TAB + carried,
+      );
     });
 
   test("a page address with several networks including celo is refused", async ({
@@ -250,7 +246,10 @@ test.describe("desktop", () => {
       await bubble(page).click();
       await expect(chat(page).getByLabel("Message")).toBeVisible();
       expect(state.urls).toEqual([FRAME_URL + CELO]);
-      expect(await newTabAddress(page)).toBe("https://rozo.ai/chat" + CELO);
+      await expect(newTab(page)).toHaveAttribute(
+        "href",
+        NEW_TAB + CELO,
+      );
     });
 
     test("an open chat is replaced in both directions, and kept when nothing changed", async ({
@@ -275,7 +274,10 @@ test.describe("desktop", () => {
       await expect(page.locator("iframe")).toHaveCount(1);
       await expect(page.locator("iframe")).toHaveAttribute("src", FRAME_URL);
       await expect(chat(page).getByLabel("Message")).toHaveValue("");
-      expect(await newTabAddress(page)).toBe("https://rozo.ai/chat");
+      await expect(newTab(page)).toHaveAttribute(
+        "href",
+        NEW_TAB,
+      );
       expect(state.urls).toEqual([FRAME_URL, FRAME_URL + CELO, FRAME_URL]);
     });
 
@@ -295,7 +297,10 @@ test.describe("desktop", () => {
         await expect(chat(page).getByLabel("Message")).toHaveValue(
           "still here",
         );
-        expect(await newTabAddress(page)).toBe("https://rozo.ai/chat" + CELO);
+        await expect(newTab(page)).toHaveAttribute(
+        "href",
+        NEW_TAB + CELO,
+      );
       }
       expect(state.urls).toEqual([FRAME_URL + CELO]);
     });
@@ -320,29 +325,156 @@ test.describe("desktop", () => {
       expect(state.urls).toEqual([FRAME_URL, FRAME_URL + CELO]);
     });
 
-    test("Retry and the new tab link follow an address changed while open", async ({
+    test("a chat left open is replaced in both directions", async ({
       page,
     }) => {
-      await page.clock.install();
+      const state = await visit(page);
+      await bubble(page).click();
+      await chat(page).getByLabel("Message").fill("still here");
+      for (const [search, carried] of [
+        [CELO, CELO],
+        ["?page=2", ""],
+      ]) {
+        await navigate(page, search);
+        await expect(page.locator("iframe")).toHaveAttribute(
+          "src",
+          FRAME_URL + carried,
+        );
+        await expect(page.locator("iframe")).toHaveCount(1);
+        await expect(chat(page).getByLabel("Message")).toHaveValue("");
+        await expect(newTab(page)).toHaveAttribute("href", NEW_TAB + carried);
+        await expect(panel(page)).toBeVisible();
+      }
+      // An address change that leaves the restriction alone leaves the chat alone.
+      await chat(page).getByLabel("Message").fill("kept");
+      await navigate(page, "?page=3");
+      await page.waitForTimeout(1_500);
+      await expect(chat(page).getByLabel("Message")).toHaveValue("kept");
+      expect(state.urls).toEqual([FRAME_URL, FRAME_URL + CELO, FRAME_URL]);
+    });
+
+    test("going back is followed at once, without waiting for the check", async ({
+      page,
+    }) => {
+      await visit(page);
+      await navigate(page, CELO);
+      await bubble(page).click();
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+      const src = await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            window.addEventListener("popstate", () =>
+              resolve(
+                [...document.querySelectorAll("div")]
+                  .map((node) => node.shadowRoot?.querySelector("iframe"))
+                  .find(Boolean)
+                  ?.getAttribute("src"),
+              ),
+            );
+            history.back();
+          }),
+      );
+      expect(src).toBe(FRAME_URL);
+    });
+
+    test("a chat left open is removed when the address becomes ambiguous", async ({
+      page,
+    }) => {
+      const state = await visit(page);
+      const refusal = page.getByText(/names more than one network/);
+      await bubble(page).click();
+      await chat(page).getByLabel("Message").focus();
+      await navigate(page, CELO + "&network=base");
+      await expect(refusal).toBeVisible();
+      await expect(page.locator("iframe")).toHaveCount(0);
+      await expect(newTab(page)).toBeHidden();
+      await expect(newTab(page)).not.toHaveAttribute("href");
+      await expect(panel(page)).toBeFocused();
+      await expect(fallbackClose(page)).toBeVisible();
+      await navigate(page, CELO);
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+      await expect(refusal).toBeHidden();
+      await expect(newTab(page)).toHaveAttribute("href", NEW_TAB + CELO);
+      expect(state.urls).toEqual([FRAME_URL, FRAME_URL + CELO]);
+    });
+
+    test("Retry right after an address change loads one frame, for the new address", async ({
+      page,
+    }) => {
       const state = await visit(page, { ready: false });
       await bubble(page).click();
       await expect(chat(page).getByLabel("Message")).toBeVisible();
-      await page.clock.runFor(12_000);
-      await navigate(page, CELO);
-      expect(await newTabAddress(page)).toBe("https://rozo.ai/chat" + CELO);
-      await page.getByRole("button", { name: "Retry" }).click();
-      await expect(page.locator("iframe")).toHaveAttribute(
-        "src",
-        FRAME_URL + CELO,
-      );
-      await navigate(page, CELO + "&network=base");
       await page
-        .locator("a", { hasText: "Open chat in a new tab" })
-        .evaluate((link: HTMLAnchorElement) => link.click());
-      await expect(page.getByText(/names more than one network/)).toBeVisible();
-      await expect(page.locator("iframe")).toHaveCount(0);
+        .locator("button", { hasText: "Retry" })
+        .evaluate((retry: HTMLButtonElement, search) => {
+          history.pushState(null, "", location.pathname + search);
+          retry.click();
+        }, CELO);
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+      await expect(newTab(page)).toHaveAttribute("href", NEW_TAB + CELO);
       expect(state.urls).toEqual([FRAME_URL, FRAME_URL + CELO]);
-      expect(page.context().pages()).toHaveLength(1);
+    });
+
+    test("the link is right from the start and before any use of it", async ({
+      page,
+    }) => {
+      await visit(page, { path: "/selleragent" + CELO });
+      await expect(newTab(page)).toHaveAttribute("href", NEW_TAB + CELO);
+      // Same task as the address change, so no check has run in between.
+      for (const type of ["mouseenter", "focus", "touchstart", "dragstart"]) {
+        const hrefs = await newTab(page).evaluate(
+          (link, [event, celo]) =>
+            ["", celo, celo + "&network=base"].map((search) => {
+              history.pushState(null, "", location.pathname + search);
+              link.dispatchEvent(new Event(event));
+              return link.getAttribute("href");
+            }),
+          [type, CELO],
+        );
+        expect(hrefs, type).toEqual([NEW_TAB, NEW_TAB + CELO, null]);
+      }
+    });
+
+    test("on an ambiguous page the link has no address from the start", async ({
+      page,
+    }) => {
+      await visit(page, { path: "/selleragent" + CELO + "&network=base" });
+      await expect(newTab(page)).toHaveCount(1);
+      await expect(newTab(page)).not.toHaveAttribute("href");
+    });
+
+    test("the address is checked only while the panel is open", async ({
+      page,
+    }) => {
+      await page.addInitScript(() => {
+        const running = new Set<unknown>();
+        const { setInterval: set, clearInterval: clear } = window;
+        Object.assign(window, {
+          running,
+          setInterval: (handler: () => void, ms: number) => {
+            const id = set(handler, ms);
+            if (ms === 1000) running.add(id);
+            return id;
+          },
+          clearInterval: (id: number) => {
+            running.delete(id);
+            clear(id);
+          },
+        });
+      });
+      const running = () =>
+        page.evaluate(
+          () => (window as unknown as { running: Set<unknown> }).running.size,
+        );
+      await visit(page);
+      expect(await running()).toBe(0);
+      for (let i = 0; i < 2; i++) {
+        await bubble(page).click();
+        expect(await running()).toBe(1);
+        await chat(page).getByRole("button", { name: "Close" }).click();
+        await expect(panel(page)).toBeHidden();
+        expect(await running()).toBe(0);
+      }
     });
   });
 

@@ -21,6 +21,7 @@
   const FRAME_URL = FRAME_ORIGIN + "/agent-embed/h/" + frameEntry();
   const CHAT_URL = FRAME_ORIGIN + "/chat";
   const READY_TIMEOUT_MS = 10000;
+  const ADDRESS_CHECK_MS = 1000;
   const LOADED = Symbol.for("rozo.agent-chat.loaded");
   if (window[LOADED]) return;
   window[LOADED] = true;
@@ -48,8 +49,8 @@
     return { kind: "restricted", network: "celo", chainId: 42220 };
   }
 
-  // Called whenever an address is needed, never kept: a single-page site changes its address without
-  // loading this script again. data-network="celo" on the script tag holds whatever the address says.
+  // Read again by sync(), never kept: a single-page site changes its address without loading this
+  // script again. data-network="celo" on the script tag holds whatever the address says.
   function currentRestriction() {
     const fromTag = parseNetworkRestriction(
       new URLSearchParams({ network: TAG_NETWORK }),
@@ -108,7 +109,9 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
   const viewport = window.visualViewport;
   let host, root, bubble, panel, closeButton, viewportStyle;
   let notice, noticeText, retry, link;
-  let frame, timer, releasePage;
+  let frame, timer, addressTimer, releasePage;
+  // What the panel was last loaded with: a frame address, null when refused, undefined before that.
+  let loaded;
   let open = false;
   let ready = false;
 
@@ -143,6 +146,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     ready = false;
     panel.removeAttribute("data-ready");
     const src = currentAddress(FRAME_URL);
+    loaded = src;
     // Refused: the panel shows the notice at once and no chat is loaded.
     const refused = src === null;
     noticeText.textContent = refused
@@ -165,6 +169,18 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     timer = setTimeout(() => {
       notice.hidden = false;
     }, READY_TIMEOUT_MS);
+  }
+
+  // Brings the link, and the chat while the panel is open, in line with the page's current address.
+  // A chat opened under another restriction is replaced, not reused.
+  function sync() {
+    const href = currentAddress(CHAT_URL);
+    if (href === null) link.removeAttribute("href");
+    else if (link.getAttribute("href") !== href) link.href = href;
+    if (!open || loaded === currentAddress(FRAME_URL)) return;
+    const hadFocus = root.activeElement;
+    loadFrame();
+    if (hadFocus) focusPanel(); // it may have been in the frame just removed
   }
 
   function markReady() {
@@ -270,9 +286,9 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
   function show() {
     if (open) return;
     open = true;
-    // A chat opened under another restriction is replaced, not reused.
-    if (!frame || frame.getAttribute("src") !== currentAddress(FRAME_URL))
-      loadFrame();
+    sync();
+    // pushState sends no event, so the address is also checked while the panel is open.
+    addressTimer = setInterval(sync, ADDRESS_CHECK_MS);
     panel.hidden = false;
     bubble.hidden = true;
     bubble.setAttribute("aria-expanded", "true");
@@ -283,6 +299,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
   function hide() {
     if (!open) return;
     open = false;
+    clearInterval(addressTimer);
     panel.hidden = true;
     bubble.hidden = false;
     bubble.setAttribute("aria-expanded", "false");
@@ -353,7 +370,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     noticeText = el("p", {});
     link = el(
       "a",
-      { href: CHAT_URL, target: "_blank", rel: "noopener" },
+      { target: "_blank", rel: "noopener" }, // sync() sets the href
       "Open chat in a new tab",
     );
     notice = el(
@@ -380,20 +397,23 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     closeButton.addEventListener("click", hide);
     retry.addEventListener("click", () => {
       loadFrame();
+      sync(); // the link only: the frame was just loaded for the current address
       focusPanel();
     });
-    // The page may have changed its address while the panel was open, so the link is set when used.
-    const updateLink = (event) => {
-      const href = currentAddress(CHAT_URL);
-      if (href) link.href = href;
-      else {
-        event.preventDefault();
-        loadFrame();
-        focusPanel();
-      }
-    };
-    for (const type of ["click", "auxclick", "contextmenu"])
-      link.addEventListener(type, updateLink);
+    // Between two checks the link is brought up to date before it can be opened, copied or dragged.
+    for (const type of [
+      "mouseenter",
+      "focus",
+      "pointerdown",
+      "touchstart",
+      "dragstart",
+      "contextmenu",
+      "click",
+      "auxclick",
+    ])
+      link.addEventListener(type, sync, { passive: true });
+    window.addEventListener("popstate", sync);
+    window.addEventListener("hashchange", sync);
     window.addEventListener("message", onMessage);
     // On the shadow root, so only keys pressed inside the widget arrive here.
     root.addEventListener("keydown", (event) => {
@@ -406,6 +426,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     }
 
     root.append(bubble, panel);
+    sync();
   }
 
   if (document.body) start();
