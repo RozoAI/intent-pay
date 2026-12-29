@@ -15,11 +15,11 @@
   const FRAME_ORIGIN = "https://rozo.ai";
   // The only origins that may be told about the network restriction.
   const OWN_ORIGINS = [FRAME_ORIGIN];
-  const restriction = pageRestriction(document.currentScript);
-  const FRAME_URL = withNetwork(
-    FRAME_ORIGIN + "/agent-embed/h/" + frameEntry(),
-  );
-  const CHAT_URL = withNetwork(FRAME_ORIGIN + "/chat");
+  // Read now: document.currentScript is only set while the script first runs.
+  const TAG_NETWORK =
+    document.currentScript?.getAttribute("data-network") ?? "";
+  const FRAME_URL = FRAME_ORIGIN + "/agent-embed/h/" + frameEntry();
+  const CHAT_URL = FRAME_ORIGIN + "/chat";
   const READY_TIMEOUT_MS = 10000;
   const LOADED = Symbol.for("rozo.agent-chat.loaded");
   if (window[LOADED]) return;
@@ -48,18 +48,22 @@
     return { kind: "restricted", network: "celo", chainId: 42220 };
   }
 
-  // The page's address, or data-network="celo" on the script tag for a site that is always Celo.
-  function pageRestriction(script) {
-    const fromPage = parseNetworkRestriction(
-      new URLSearchParams(location.search),
+  // Called whenever an address is needed, never kept: a single-page site changes its address without
+  // loading this script again. data-network="celo" on the script tag holds whatever the address says.
+  function currentRestriction() {
+    const fromTag = parseNetworkRestriction(
+      new URLSearchParams({ network: TAG_NETWORK }),
     );
-    if (fromPage.kind !== "none") return fromPage;
-    const network = script?.getAttribute("data-network") ?? "";
-    return parseNetworkRestriction(new URLSearchParams({ network }));
+    return fromTag.kind === "restricted"
+      ? fromTag
+      : parseNetworkRestriction(new URLSearchParams(location.search));
   }
 
-  function withNetwork(address) {
-    if (restriction.kind !== "restricted") return address;
+  // The address to open for the page as it is now, or null when the page's networks are ambiguous.
+  function currentAddress(address) {
+    const restriction = currentRestriction();
+    if (restriction.kind === "ambiguous") return null;
+    if (restriction.kind === "none") return address;
     const url = new URL(address);
     if (!OWN_ORIGINS.includes(url.origin)) return address;
     url.searchParams.set("network", restriction.network);
@@ -102,7 +106,8 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
 
   const narrow = window.matchMedia("(max-width:639.98px)");
   const viewport = window.visualViewport;
-  let host, root, bubble, panel, closeButton, notice, viewportStyle;
+  let host, root, bubble, panel, closeButton, viewportStyle;
+  let notice, noticeText, retry, link;
   let frame, timer, releasePage;
   let open = false;
   let ready = false;
@@ -134,14 +139,18 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
   function loadFrame() {
     clearTimeout(timer);
     if (frame) frame.remove();
+    frame = undefined;
     ready = false;
-    notice.hidden = true;
     panel.removeAttribute("data-ready");
-    // Refused: the panel shows the notice and no chat is loaded.
-    if (restriction.kind === "ambiguous") {
-      notice.hidden = false;
-      return;
-    }
+    const src = currentAddress(FRAME_URL);
+    // Refused: the panel shows the notice at once and no chat is loaded.
+    const refused = src === null;
+    noticeText.textContent = refused
+      ? "This link names more than one network. Open a link with a single network."
+      : "Chat failed to load.";
+    retry.hidden = link.hidden = refused;
+    notice.hidden = !refused;
+    if (refused) return;
     frame = el("iframe", {
       title: "Rozo chat",
       sandbox:
@@ -150,7 +159,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
         "allow-top-navigation-by-user-activation",
       allow: "clipboard-write",
       referrerpolicy: "no-referrer",
-      src: FRAME_URL,
+      src,
     });
     panel.insertBefore(frame, notice);
     timer = setTimeout(() => {
@@ -261,7 +270,9 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
   function show() {
     if (open) return;
     open = true;
-    if (!frame) loadFrame();
+    // A chat opened under another restriction is replaced, not reused.
+    if (!frame || frame.getAttribute("src") !== currentAddress(FRAME_URL))
+      loadFrame();
     panel.hidden = false;
     bubble.hidden = true;
     bubble.setAttribute("aria-expanded", "true");
@@ -338,8 +349,9 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
       { class: "close", type: "button", "aria-label": "Close chat" },
       "\u00d7",
     );
-    const retry = el("button", { type: "button" }, "Retry");
-    const link = el(
+    retry = el("button", { type: "button" }, "Retry");
+    noticeText = el("p", {});
+    link = el(
       "a",
       { href: CHAT_URL, target: "_blank", rel: "noopener" },
       "Open chat in a new tab",
@@ -347,15 +359,9 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     notice = el(
       "div",
       { class: "notice", role: "alert", hidden: "" },
-      ...(restriction.kind === "ambiguous"
-        ? [
-            el(
-              "p",
-              {},
-              "This link names more than one network. Open a link with a single network.",
-            ),
-          ]
-        : [el("p", {}, "Chat failed to load."), retry, link]),
+      noticeText,
+      retry,
+      link,
     );
     panel = el(
       "div",
@@ -376,6 +382,18 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
       loadFrame();
       focusPanel();
     });
+    // The page may have changed its address while the panel was open, so the link is set when used.
+    const updateLink = (event) => {
+      const href = currentAddress(CHAT_URL);
+      if (href) link.href = href;
+      else {
+        event.preventDefault();
+        loadFrame();
+        focusPanel();
+      }
+    };
+    for (const type of ["click", "auxclick", "contextmenu"])
+      link.addEventListener(type, updateLink);
     window.addEventListener("message", onMessage);
     // On the shadow root, so only keys pressed inside the widget arrive here.
     root.addEventListener("keydown", (event) => {

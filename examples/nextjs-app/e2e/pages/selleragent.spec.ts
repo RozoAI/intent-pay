@@ -59,6 +59,23 @@ const panel = (page: Page) => page.getByRole("dialog", { name: "Chat" });
 const fallbackClose = (page: Page) =>
   page.getByRole("button", { name: "Close chat" });
 const chat = (page: Page) => page.frameLocator('iframe[title="Rozo chat"]');
+/** Changes the page's address the way a single-page site does, without a load. */
+const navigate = (page: Page, search: string) =>
+  page.evaluate(
+    (to) => history.pushState(null, "", location.pathname + to),
+    search,
+  );
+/** Where the fallback link goes when it is used now; the click itself is not followed. */
+const newTabAddress = (page: Page) =>
+  page
+    .locator("a", { hasText: "Open chat in a new tab" })
+    .evaluate((link: HTMLAnchorElement) => {
+      link.addEventListener("click", (event) => event.preventDefault(), {
+        once: true,
+      });
+      link.click();
+      return link.href;
+    });
 
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
@@ -189,9 +206,7 @@ test.describe("desktop", () => {
       await bubble(page).click();
       await expect(chat(page).getByLabel("Message")).toBeVisible();
       expect(state.urls).toEqual([FRAME_URL + carried]);
-      await expect(
-        page.locator("a", { hasText: "Open chat in a new tab" }),
-      ).toHaveAttribute("href", "https://rozo.ai/chat" + carried);
+      expect(await newTabAddress(page)).toBe("https://rozo.ai/chat" + carried);
     });
 
   test("a page address with several networks including celo is refused", async ({
@@ -206,12 +221,129 @@ test.describe("desktop", () => {
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
     await expect(
       page.locator("a", { hasText: "Open chat in a new tab" }),
-    ).toHaveCount(0);
+    ).toBeHidden();
     expect(state.urls).toEqual([]);
     await fallbackClose(page).click();
     await expect(panel(page)).toBeHidden();
     await bubble(page).click();
     await expect(page.getByText(/names more than one network/)).toBeVisible();
+  });
+
+  test.describe("after client-side navigation", () => {
+    const CELO = "?network=celo";
+    const reopen = async (page: Page) => {
+      await chat(page).getByRole("button", { name: "Close" }).click();
+      await expect(panel(page)).toBeHidden();
+      await bubble(page).click();
+    };
+    test.beforeEach(async ({ page }) => {
+      await page.route(FRAME_BASE + "*?*", (route) =>
+        route.fulfill({ contentType: "text/html", body: fakeFrame(true) }),
+      );
+    });
+
+    test("a page that becomes Celo before the first open is restricted", async ({
+      page,
+    }) => {
+      const state = await visit(page);
+      await navigate(page, CELO);
+      await bubble(page).click();
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+      expect(state.urls).toEqual([FRAME_URL + CELO]);
+      expect(await newTabAddress(page)).toBe("https://rozo.ai/chat" + CELO);
+    });
+
+    test("an open chat is replaced in both directions, and kept when nothing changed", async ({
+      page,
+    }) => {
+      const state = await visit(page);
+      await bubble(page).click();
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+      await navigate(page, CELO);
+      await reopen(page);
+      await expect(page.locator("iframe")).toHaveCount(1);
+      await expect(page.locator("iframe")).toHaveAttribute(
+        "src",
+        FRAME_URL + CELO,
+      );
+      await chat(page).getByLabel("Message").fill("still here");
+      await navigate(page, CELO + "&page=2");
+      await reopen(page);
+      await expect(chat(page).getByLabel("Message")).toHaveValue("still here");
+      await navigate(page, "?page=2");
+      await reopen(page);
+      await expect(page.locator("iframe")).toHaveCount(1);
+      await expect(page.locator("iframe")).toHaveAttribute("src", FRAME_URL);
+      await expect(chat(page).getByLabel("Message")).toHaveValue("");
+      expect(await newTabAddress(page)).toBe("https://rozo.ai/chat");
+      expect(state.urls).toEqual([FRAME_URL, FRAME_URL + CELO, FRAME_URL]);
+    });
+
+    test("data-network on the tag holds whatever the address becomes", async ({
+      page,
+    }) => {
+      const path = await hostPage(
+        page,
+        SCRIPT.replace("defer", 'data-network="celo" defer'),
+      );
+      const state = await visit(page, { path });
+      await bubble(page).click();
+      await chat(page).getByLabel("Message").fill("still here");
+      for (const search of ["?network=base", CELO + "&network=base", ""]) {
+        await navigate(page, search);
+        await reopen(page);
+        await expect(chat(page).getByLabel("Message")).toHaveValue(
+          "still here",
+        );
+        expect(await newTabAddress(page)).toBe("https://rozo.ai/chat" + CELO);
+      }
+      expect(state.urls).toEqual([FRAME_URL + CELO]);
+    });
+
+    test("an address that becomes ambiguous is refused, and recovers", async ({
+      page,
+    }) => {
+      const state = await visit(page);
+      const refusal = page.getByText(/names more than one network/);
+      await bubble(page).click();
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+      await navigate(page, CELO + "&network=base");
+      await reopen(page);
+      await expect(refusal).toBeVisible();
+      await expect(page.locator("iframe")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Retry" })).toBeHidden();
+      await navigate(page, CELO);
+      await fallbackClose(page).click();
+      await bubble(page).click();
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+      await expect(refusal).toBeHidden();
+      expect(state.urls).toEqual([FRAME_URL, FRAME_URL + CELO]);
+    });
+
+    test("Retry and the new tab link follow an address changed while open", async ({
+      page,
+    }) => {
+      await page.clock.install();
+      const state = await visit(page, { ready: false });
+      await bubble(page).click();
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+      await page.clock.runFor(12_000);
+      await navigate(page, CELO);
+      expect(await newTabAddress(page)).toBe("https://rozo.ai/chat" + CELO);
+      await page.getByRole("button", { name: "Retry" }).click();
+      await expect(page.locator("iframe")).toHaveAttribute(
+        "src",
+        FRAME_URL + CELO,
+      );
+      await navigate(page, CELO + "&network=base");
+      await page
+        .locator("a", { hasText: "Open chat in a new tab" })
+        .evaluate((link: HTMLAnchorElement) => link.click());
+      await expect(page.getByText(/names more than one network/)).toBeVisible();
+      await expect(page.locator("iframe")).toHaveCount(0);
+      expect(state.urls).toEqual([FRAME_URL, FRAME_URL + CELO]);
+      expect(page.context().pages()).toHaveLength(1);
+    });
   });
 
   test("the BitGifty preview page is unlisted and loads its own entry", async ({

@@ -47,7 +47,7 @@ Open your page with `?network=celo`, or add `data-network="celo"` to the script 
 ></script>
 ```
 
-The chat address then carries `network=celo`, which asks the chat to offer Celo only. It never adds a payment option. Any other single value is ignored. If the page address repeats `network` and one of the values is `celo`, the panel shows a message and loads no chat.
+The chat address then carries `network=celo`, which asks the chat to offer Celo only. The address is read each time the panel opens, so a single-page site can change it without a reload; a chat opened under the other setting is then replaced by a new one. `data-network="celo"` always applies, whatever the page address says. It never adds a payment option. Any other single value is ignored. If the page address repeats `network` and one of the values is `celo`, the panel shows a message and loads no chat.
 
 ## Remove it
 
