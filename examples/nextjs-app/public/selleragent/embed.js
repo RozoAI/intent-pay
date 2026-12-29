@@ -9,7 +9,8 @@
 // Writes: its own element at the end of <body>; one global Symbol, so a second include does nothing;
 // and, only while the panel is full screen, inline overflow-x/overflow-y on <html> and <body> and
 // `inert` on the other children of <body>. Those are undone on close.
-// Network: the frame is its only request. It listens for the frame's messages and sends none.
+// Network: the frame is its only request, and the "new tab" link its only navigation; both are sent
+// without a Referer. It listens for the frame's messages and sends none.
 (() => {
   "use strict";
   const FRAME_ORIGIN = "https://rozo.ai";
@@ -21,7 +22,7 @@
   const FRAME_URL = FRAME_ORIGIN + "/agent-embed/h/" + frameEntry();
   const CHAT_URL = FRAME_ORIGIN + "/chat";
   const READY_TIMEOUT_MS = 10000;
-  const ADDRESS_CHECK_MS = 1000;
+  const ADDRESS_CHECK_MS = 250;
   const LOADED = Symbol.for("rozo.agent-chat.loaded");
   if (window[LOADED]) return;
   window[LOADED] = true;
@@ -287,7 +288,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     if (open) return;
     open = true;
     sync();
-    // pushState sends no event, so the address is also checked while the panel is open.
+    // For browsers without the Navigation API, where pushState sends no event. See start().
     addressTimer = setInterval(sync, ADDRESS_CHECK_MS);
     panel.hidden = false;
     bubble.hidden = true;
@@ -370,7 +371,12 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     noticeText = el("p", {});
     link = el(
       "a",
-      { target: "_blank", rel: "noopener" }, // sync() sets the href
+      {
+        target: "_blank",
+        // The page's address must not reach rozo.ai, whatever the page's own Referrer-Policy is.
+        rel: "noopener noreferrer",
+        referrerpolicy: "no-referrer",
+      }, // sync() sets the href
       "Open chat in a new tab",
     );
     notice = el(
@@ -412,6 +418,9 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
       "auxclick",
     ])
       link.addEventListener(type, sync, { passive: true });
+    // Sent as soon as the address has changed, for pushState and replaceState too. A page may have a
+    // global of its own called "navigation".
+    window.navigation?.addEventListener?.("currententrychange", sync);
     window.addEventListener("popstate", sync);
     window.addEventListener("hashchange", sync);
     window.addEventListener("message", onMessage);

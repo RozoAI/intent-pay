@@ -69,6 +69,23 @@ const navigate = (page: Page, search: string) =>
 const newTab = (page: Page) =>
   page.locator("a", { hasText: "Open chat in a new tab" });
 const NEW_TAB = "https://rozo.ai/chat";
+const ADDRESS_CHECK_MS = 250; // as in embed.js
+
+/** Runs before the page's scripts: takes away ways the script learns of an address change. */
+const without = (page: Page, what: { navigation?: boolean; timer?: boolean }) =>
+  page.addInitScript(
+    ([{ navigation, timer }, checkMs]) => {
+      if (navigation)
+        Object.defineProperty(window, "navigation", { value: undefined });
+      const set = window.setInterval;
+      if (timer)
+        Object.assign(window, {
+          setInterval: (handler: () => void, ms: number) =>
+            ms === checkMs ? 0 : set(handler, ms),
+        });
+    },
+    [what, ADDRESS_CHECK_MS] as const,
+  );
 
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
@@ -199,10 +216,7 @@ test.describe("desktop", () => {
       await bubble(page).click();
       await expect(chat(page).getByLabel("Message")).toBeVisible();
       expect(state.urls).toEqual([FRAME_URL + carried]);
-      await expect(newTab(page)).toHaveAttribute(
-        "href",
-        NEW_TAB + carried,
-      );
+      await expect(newTab(page)).toHaveAttribute("href", NEW_TAB + carried);
     });
 
   test("a page address with several networks including celo is refused", async ({
@@ -246,10 +260,7 @@ test.describe("desktop", () => {
       await bubble(page).click();
       await expect(chat(page).getByLabel("Message")).toBeVisible();
       expect(state.urls).toEqual([FRAME_URL + CELO]);
-      await expect(newTab(page)).toHaveAttribute(
-        "href",
-        NEW_TAB + CELO,
-      );
+      await expect(newTab(page)).toHaveAttribute("href", NEW_TAB + CELO);
     });
 
     test("an open chat is replaced in both directions, and kept when nothing changed", async ({
@@ -274,10 +285,7 @@ test.describe("desktop", () => {
       await expect(page.locator("iframe")).toHaveCount(1);
       await expect(page.locator("iframe")).toHaveAttribute("src", FRAME_URL);
       await expect(chat(page).getByLabel("Message")).toHaveValue("");
-      await expect(newTab(page)).toHaveAttribute(
-        "href",
-        NEW_TAB,
-      );
+      await expect(newTab(page)).toHaveAttribute("href", NEW_TAB);
       expect(state.urls).toEqual([FRAME_URL, FRAME_URL + CELO, FRAME_URL]);
     });
 
@@ -297,10 +305,7 @@ test.describe("desktop", () => {
         await expect(chat(page).getByLabel("Message")).toHaveValue(
           "still here",
         );
-        await expect(newTab(page)).toHaveAttribute(
-        "href",
-        NEW_TAB + CELO,
-      );
+        await expect(newTab(page)).toHaveAttribute("href", NEW_TAB + CELO);
       }
       expect(state.urls).toEqual([FRAME_URL + CELO]);
     });
@@ -313,12 +318,13 @@ test.describe("desktop", () => {
       await bubble(page).click();
       await expect(chat(page).getByLabel("Message")).toBeVisible();
       await navigate(page, CELO + "&network=base");
-      await reopen(page);
+      await fallbackClose(page).click();
+      await bubble(page).click();
       await expect(refusal).toBeVisible();
       await expect(page.locator("iframe")).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Retry" })).toBeHidden();
-      await navigate(page, CELO);
       await fallbackClose(page).click();
+      await navigate(page, CELO);
       await bubble(page).click();
       await expect(chat(page).getByLabel("Message")).toBeVisible();
       await expect(refusal).toBeHidden();
@@ -353,9 +359,148 @@ test.describe("desktop", () => {
       expect(state.urls).toEqual([FRAME_URL, FRAME_URL + CELO, FRAME_URL]);
     });
 
+    test("with the Navigation API an open chat follows the address in the same task", async ({
+      page,
+    }) => {
+      await without(page, { timer: true });
+      const state = await visit(page);
+      await bubble(page).click();
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+      const seen = await newTab(page).evaluate(
+        (link, celo) =>
+          (
+            [
+              ["pushState", celo],
+              ["replaceState", ""],
+              ["replaceState", celo + "&network=base"],
+              ["pushState", celo],
+            ] as const
+          ).map(([method, search]) => {
+            history[method](null, "", location.pathname + search);
+            const frame = (link.getRootNode() as ShadowRoot).querySelector(
+              "iframe",
+            );
+            return [
+              frame && frame.getAttribute("src"),
+              link.getAttribute("href"),
+            ];
+          }),
+        CELO,
+      );
+      expect(seen).toEqual([
+        [FRAME_URL + CELO, NEW_TAB + CELO],
+        [FRAME_URL, NEW_TAB],
+        [null, null],
+        [FRAME_URL + CELO, NEW_TAB + CELO],
+      ]);
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+      await expect(page.locator("iframe")).toHaveCount(1);
+      expect(state.urls.at(-1)).toBe(FRAME_URL + CELO);
+    });
+
+    test("without the Navigation API an open chat follows on the next check", async ({
+      page,
+    }) => {
+      await without(page, { navigation: true });
+      await visit(page);
+      await bubble(page).click();
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+      for (const search of [CELO, ""]) {
+        const waited = await newTab(page).evaluate(async (link, to) => {
+          const root = link.getRootNode() as ShadowRoot;
+          const before = root.querySelector("iframe");
+          const start = performance.now();
+          history.pushState(null, "", location.pathname + to);
+          while (root.querySelector("iframe") === before)
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          return performance.now() - start;
+        }, search);
+        expect(waited).toBeLessThan(ADDRESS_CHECK_MS + 250); // slack for a busy machine
+        await expect(page.locator("iframe")).toHaveAttribute(
+          "src",
+          FRAME_URL + search,
+        );
+      }
+    });
+
+    test("a page with its own global called navigation still gets the widget", async ({
+      page,
+    }) => {
+      const path = await hostPage(
+        page,
+        `<script>var navigation = { items: [] };</script>${SCRIPT}`,
+      );
+      await visit(page, { path });
+      await bubble(page).click();
+      await expect(chat(page).getByLabel("Message")).toBeVisible();
+      await navigate(page, CELO);
+      await expect(page.locator("iframe")).toHaveAttribute(
+        "src",
+        FRAME_URL + CELO,
+      );
+    });
+
+    // A real mouse drag: the browser itself decides which address the drag carries.
+    for (const navigation of [false, true])
+      test(`the link drags out with the current address ${navigation ? "without" : "with"} the Navigation API`, async ({
+        page,
+      }) => {
+        await page.clock.install();
+        await without(page, { navigation, timer: true });
+        const path = await hostPage(
+          page,
+          `<div id="drop" style="width:300px;height:300px">Drop</div>
+          <script>
+            window.dropped = [];
+            addEventListener("dragover", (event) => event.preventDefault());
+            addEventListener("drop", (event) => {
+              event.preventDefault();
+              dropped.push(event.dataTransfer.getData("text/uri-list"));
+            });
+          </script>${SCRIPT}`,
+        );
+        await visit(page, { path, ready: false });
+        await bubble(page).click();
+        await expect(chat(page).getByLabel("Message")).toBeVisible();
+        await page.clock.runFor(12_000);
+        await expect(newTab(page)).toBeVisible();
+        // Following the address replaces the frame, which hides the link until that one fails too.
+        const failsAgain = async () => {
+          await expect(newTab(page)).toBeHidden();
+          await page.clock.runFor(12_000);
+          await expect(newTab(page)).toBeVisible();
+        };
+        const box = (await newTab(page).boundingBox())!;
+        for (const [search, previous] of [
+          [CELO, NEW_TAB],
+          ["", NEW_TAB + CELO],
+        ]) {
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+          // The pointer already rests on the link when the address changes.
+          await navigate(page, search);
+          if (navigation) {
+            // Not noticed yet; pressing the link notices it, so the old address cannot be dragged.
+            await expect(newTab(page)).toHaveAttribute("href", previous);
+            await page.mouse.down();
+            await page.mouse.up();
+          }
+          await failsAgain();
+          await page.mouse.down();
+          await page.mouse.move(400, 200, { steps: 5 });
+          await page.mouse.move(100, 100, { steps: 5 });
+          await page.mouse.up();
+        }
+        expect(
+          await page.evaluate(
+            () => (window as unknown as { dropped: string[] }).dropped,
+          ),
+        ).toEqual([NEW_TAB + CELO, NEW_TAB]);
+      });
+
     test("going back is followed at once, without waiting for the check", async ({
       page,
     }) => {
+      await without(page, { navigation: true, timer: true });
       await visit(page);
       await navigate(page, CELO);
       await bubble(page).click();
@@ -401,6 +546,7 @@ test.describe("desktop", () => {
     test("Retry right after an address change loads one frame, for the new address", async ({
       page,
     }) => {
+      await without(page, { navigation: true, timer: true });
       const state = await visit(page, { ready: false });
       await bubble(page).click();
       await expect(chat(page).getByLabel("Message")).toBeVisible();
@@ -418,6 +564,7 @@ test.describe("desktop", () => {
     test("the link is right from the start and before any use of it", async ({
       page,
     }) => {
+      await without(page, { navigation: true, timer: true });
       await visit(page, { path: "/selleragent" + CELO });
       await expect(newTab(page)).toHaveAttribute("href", NEW_TAB + CELO);
       // Same task as the address change, so no check has run in between.
@@ -446,14 +593,14 @@ test.describe("desktop", () => {
     test("the address is checked only while the panel is open", async ({
       page,
     }) => {
-      await page.addInitScript(() => {
+      await page.addInitScript((checkMs) => {
         const running = new Set<unknown>();
         const { setInterval: set, clearInterval: clear } = window;
         Object.assign(window, {
           running,
           setInterval: (handler: () => void, ms: number) => {
             const id = set(handler, ms);
-            if (ms === 1000) running.add(id);
+            if (ms === checkMs) running.add(id);
             return id;
           },
           clearInterval: (id: number) => {
@@ -461,7 +608,7 @@ test.describe("desktop", () => {
             clear(id);
           },
         });
-      });
+      }, ADDRESS_CHECK_MS);
       const running = () =>
         page.evaluate(
           () => (window as unknown as { running: Set<unknown> }).running.size,
@@ -567,7 +714,11 @@ test.describe("desktop", () => {
           }),
         );
         window.dispatchEvent(
-          new MessageEvent("message", { data: message, origin, source: window }),
+          new MessageEvent("message", {
+            data: message,
+            origin,
+            source: window,
+          }),
         );
       }
       // Right origin and source, unusable data.
@@ -612,7 +763,8 @@ test.describe("desktop", () => {
     const link = page.getByRole("link", { name: "Open chat in a new tab" });
     await expect(link).toHaveAttribute("href", "https://rozo.ai/chat");
     await expect(link).toHaveAttribute("target", "_blank");
-    await expect(link).toHaveAttribute("rel", "noopener");
+    await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    await expect(link).toHaveAttribute("referrerpolicy", "no-referrer");
 
     state.ready = true;
     await page.getByRole("button", { name: "Retry" }).click();
@@ -622,6 +774,44 @@ test.describe("desktop", () => {
     expect(state.loads).toBe(2);
     await page.clock.runFor(12_000);
     await expect(notice).toBeHidden();
+  });
+
+  test("no Referer is sent to rozo.ai, whatever the page's own policy", async ({
+    page,
+    context,
+  }) => {
+    await page.clock.install();
+    const search = "?network=celo&email=x&ref=abc";
+    const referers: [string, string | undefined][] = [];
+    await context.route("https://rozo.ai/**", async (route) => {
+      const { referer } = await route.request().allHeaders();
+      referers.push([route.request().url(), referer]);
+      await route.fulfill({ contentType: "text/html", body: fakeFrame(false) });
+    });
+    await page.route("**/test-host?*", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        headers: { "Referrer-Policy": "unsafe-url" },
+        body: `<!doctype html><a href="https://rozo.ai/control" target="_blank">Control</a>${SCRIPT}`,
+      }),
+    );
+    await page.goto("/test-host" + search);
+    const follow = async (name: string) => {
+      const popup = context.waitForEvent("page");
+      await page.getByRole("link", { name }).click();
+      await (await popup).waitForLoadState();
+    };
+    await follow("Control");
+    await bubble(page).click();
+    await expect(chat(page).getByLabel("Message")).toBeVisible();
+    await page.clock.runFor(12_000);
+    await follow("Open chat in a new tab");
+    expect(referers).toEqual([
+      // The page's policy does send its whole address with an ordinary link.
+      ["https://rozo.ai/control", page.url()],
+      [FRAME_URL + "?network=celo", undefined],
+      [NEW_TAB + "?network=celo", undefined],
+    ]);
   });
 
   test("including the script twice draws one widget and one frame", async ({
@@ -677,8 +867,7 @@ div, button, iframe { transform: scale(.1) !important; width: 5px !important }
       page,
     }) => {
       await page.addInitScript(() => {
-        delete (ShadowRoot.prototype as Partial<ShadowRoot>)
-          .adoptedStyleSheets;
+        delete (ShadowRoot.prototype as Partial<ShadowRoot>).adoptedStyleSheets;
       });
       const path = await hostPage(page, SCRIPT, csp);
       await visit(page, { path });
