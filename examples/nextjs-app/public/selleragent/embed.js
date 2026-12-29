@@ -41,10 +41,38 @@
     return valid ? name : "unknown";
   }
 
+  // A page can put anything in the place of a browser global ("var URL", "function scrollTo"). What
+  // goes through one is tried here, so that a failure costs that one feature and not the widget.
+  function attempt(task) {
+    try {
+      return task();
+    } catch (_error) {
+      return undefined;
+    }
+  }
+
+  function listen(globalName, type, handler) {
+    attempt(() => window[globalName].addEventListener(type, handler));
+  }
+
+  // The page's "network" values, as URLSearchParams.getAll reads them, without that global.
+  function networkValues() {
+    const decode = (text = "") => {
+      const spaced = text.replace(/\+/g, " ");
+      // Malformed escapes: neither "network" nor "celo", whatever they are read as.
+      return attempt(() => decodeURIComponent(spaced)) ?? spaced;
+    };
+    return location.search
+      .slice(1)
+      .split("&")
+      .map((pair) => /^([^=]*)=?(.*)$/s.exec(pair))
+      .filter(([, name]) => decode(name) === "network")
+      .map(([, , value]) => decode(value));
+  }
+
   // Exactly one network=celo restricts. Repeated values that include celo are ambiguous and refused.
   // Anything else is ignored, as before. Keep in step with rozo-landing lib/network-restriction.ts.
-  function parseNetworkRestriction(params) {
-    const values = params.getAll("network");
+  function parseNetworkRestriction(values) {
     if (!values.includes("celo")) return { kind: "none" };
     if (values.length > 1) return { kind: "ambiguous" };
     return { kind: "restricted", network: "celo", chainId: 42220 };
@@ -53,12 +81,10 @@
   // Read again by sync(), never kept: a single-page site changes its address without loading this
   // script again. data-network="celo" on the script tag holds whatever the address says.
   function currentRestriction() {
-    const fromTag = parseNetworkRestriction(
-      new URLSearchParams({ network: TAG_NETWORK }),
-    );
+    const fromTag = parseNetworkRestriction([TAG_NETWORK]);
     return fromTag.kind === "restricted"
       ? fromTag
-      : parseNetworkRestriction(new URLSearchParams(location.search));
+      : parseNetworkRestriction(networkValues());
   }
 
   // The address to open for the page as it is now, or null when the page's networks are ambiguous.
@@ -66,9 +92,11 @@
     const restriction = currentRestriction();
     if (restriction.kind === "ambiguous") return null;
     if (restriction.kind === "none") return address;
-    const url = new URL(address);
+    // A link parses addresses as URL does, without that global. Ours have no query of their own.
+    const url = document.createElement("a");
+    url.href = address;
     if (!OWN_ORIGINS.includes(url.origin)) return address;
-    url.searchParams.set("network", restriction.network);
+    url.search = "network=" + restriction.network;
     return url.href;
   }
 
@@ -106,8 +134,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
 @keyframes rozo-agent-open{from{opacity:0;transform:translateY(12px)}}
 }`;
 
-  const narrow = window.matchMedia("(max-width:639.98px)");
-  const viewport = window.visualViewport;
+  const narrow = attempt(() => window.matchMedia("(max-width:639.98px)"));
   let host, root, bubble, panel, closeButton, viewportStyle;
   let notice, noticeText, retry, link;
   let frame, timer, addressTimer, releasePage;
@@ -118,7 +145,9 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
 
   function el(tag, attributes, ...children) {
     const node = document.createElement(tag);
-    for (const name in attributes) node.setAttribute(name, attributes[name]);
+    // Own names only: a page may have extended Object.prototype.
+    for (const name of Object.keys(attributes))
+      node.setAttribute(name, attributes[name]);
     node.append(...children);
     return node;
   }
@@ -141,7 +170,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
   // A new element rather than a new src: it adds no history entry, and late messages from the
   // previous document no longer match frame.contentWindow.
   function loadFrame() {
-    clearTimeout(timer);
+    attempt(() => clearTimeout(timer));
     if (frame) frame.remove();
     frame = undefined;
     ready = false;
@@ -167,9 +196,11 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
       src,
     });
     panel.insertBefore(frame, notice);
-    timer = setTimeout(() => {
-      notice.hidden = false;
-    }, READY_TIMEOUT_MS);
+    timer = attempt(() =>
+      setTimeout(() => {
+        notice.hidden = false;
+      }, READY_TIMEOUT_MS),
+    );
   }
 
   // Brings the link, and the chat while the panel is open, in line with the page's current address.
@@ -185,7 +216,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
   }
 
   function markReady() {
-    clearTimeout(timer);
+    attempt(() => clearTimeout(timer));
     ready = true;
     const focused = root.activeElement;
     notice.hidden = true;
@@ -233,7 +264,9 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
       restores.forEach((restore) => restore());
       // Focusing a field in the frame can scroll the page underneath on iOS.
       if (window.scrollX !== scrollX || window.scrollY !== scrollY)
-        window.scrollTo({ left: scrollX, top: scrollY, behavior: "instant" });
+        attempt(() =>
+          window.scrollTo({ left: scrollX, top: scrollY, behavior: "instant" }),
+        );
     };
   }
 
@@ -262,7 +295,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
 
   // The page is held, and the visual viewport followed, only while the panel is open full screen.
   function layout() {
-    const fullScreen = open && narrow.matches;
+    const fullScreen = Boolean(open && narrow?.matches);
     if (fullScreen && !releasePage) {
       releasePage = holdPage();
       panel.setAttribute("aria-modal", "true");
@@ -276,12 +309,15 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
       fullScreen
         ? viewportStyle.setProperty("--rozo-agent-" + name, value + "px")
         : viewportStyle.removeProperty("--rozo-agent-" + name);
-    if (!viewport) return;
-    const { offsetTop, height } = viewport;
-    set("top", offsetTop);
-    set("height", height);
-    // What the keyboard covers already includes the bottom safe area.
-    set("covered", Math.max(0, window.innerHeight - offsetTop - height));
+    attempt(() => {
+      const { offsetTop, height } = window.visualViewport;
+      const covered = window.innerHeight - offsetTop - height;
+      if (![offsetTop, height, covered].every(Number.isFinite)) return;
+      set("top", offsetTop);
+      set("height", height);
+      // What the keyboard covers already includes the bottom safe area.
+      set("covered", Math.max(0, covered));
+    });
   }
 
   function show() {
@@ -289,7 +325,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
     open = true;
     sync();
     // For browsers without the Navigation API, where pushState sends no event. See start().
-    addressTimer = setInterval(sync, ADDRESS_CHECK_MS);
+    addressTimer = attempt(() => setInterval(sync, ADDRESS_CHECK_MS));
     panel.hidden = false;
     bubble.hidden = true;
     bubble.setAttribute("aria-expanded", "true");
@@ -300,7 +336,7 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
   function hide() {
     if (!open) return;
     open = false;
-    clearInterval(addressTimer);
+    attempt(() => clearInterval(addressTimer));
     panel.hidden = true;
     bubble.hidden = false;
     bubble.setAttribute("aria-expanded", "false");
@@ -418,21 +454,19 @@ iframe{display:block;flex:1 1 0;width:100%;min-height:0;border:0}
       "auxclick",
     ])
       link.addEventListener(type, sync, { passive: true });
-    // Sent as soon as the address has changed, for pushState and replaceState too. A page may have a
-    // global of its own called "navigation".
-    window.navigation?.addEventListener?.("currententrychange", sync);
-    window.addEventListener("popstate", sync);
-    window.addEventListener("hashchange", sync);
-    window.addEventListener("message", onMessage);
+    // Sent as soon as the address has changed, for pushState and replaceState too. The timer in
+    // show() covers browsers and pages where this registers nothing.
+    listen("navigation", "currententrychange", sync);
+    listen("window", "popstate", sync);
+    listen("window", "hashchange", sync);
+    listen("window", "message", onMessage);
     // On the shadow root, so only keys pressed inside the widget arrive here.
     root.addEventListener("keydown", (event) => {
       if (event.key === "Escape") hide();
     });
-    window.addEventListener("resize", layout);
-    if (viewport) {
-      viewport.addEventListener("resize", layout);
-      viewport.addEventListener("scroll", layout);
-    }
+    listen("window", "resize", layout);
+    listen("visualViewport", "resize", layout);
+    listen("visualViewport", "scroll", layout);
 
     root.append(bubble, panel);
     sync();

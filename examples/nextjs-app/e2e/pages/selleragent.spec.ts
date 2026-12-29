@@ -423,21 +423,69 @@ test.describe("desktop", () => {
       }
     });
 
-    test("a page with its own global called navigation still gets the widget", async ({
-      page,
-    }) => {
-      const path = await hostPage(
-        page,
-        `<script>var navigation = { items: [] };</script>${SCRIPT}`,
-      );
-      await visit(page, { path });
-      await bubble(page).click();
-      await expect(chat(page).getByLabel("Message")).toBeVisible();
-      await navigate(page, CELO);
-      await expect(page.locator("iframe")).toHaveAttribute(
-        "src",
-        FRAME_URL + CELO,
-      );
+    // Full screen, so that opening and closing also hold and release the page.
+    test.describe("on a page that has replaced a browser global", () => {
+      test.use({ viewport: { width: 390, height: 700 } });
+      const fails = '() => { throw new Error("page") }';
+      for (const replaced of [
+        "navigation = { items: [] }",
+        "navigation = { addEventListener: false }",
+        `navigation = { addEventListener: ${fails} }`,
+        `Object.defineProperty(window, "navigation", { get: ${fails} })`,
+        "visualViewport = {}",
+        "visualViewport = { addEventListener() {}, height: 'tall' }",
+        "matchMedia = () => undefined",
+        `matchMedia = ${fails}`,
+        "URL = 'https://api.example'",
+        "URLSearchParams = false",
+        "CSSStyleSheet = false",
+        `scrollTo = ${fails}`,
+        "innerHeight = 'tall'",
+        `setTimeout = ${fails}`,
+        `setInterval = ${fails}`,
+        `clearTimeout = clearInterval = ${fails}`,
+        `addEventListener = ${fails}`,
+        "Object.prototype['not an attribute'] = 1",
+      ])
+        test(`${replaced}: the widget still works`, async ({ page }) => {
+          const errors: string[] = [];
+          page.on("pageerror", (error) => errors.push(error.message));
+          const path = await hostPage(
+            page,
+            `<body style="height:3000px"><script>${replaced};</script>${SCRIPT}`,
+          );
+          await visit(page, { path });
+          await navigate(page, CELO);
+          for (const [here, next] of [
+            [CELO, ""],
+            ["", CELO],
+          ]) {
+            await bubble(page).click();
+            await expect(chat(page).getByLabel("Message")).toBeVisible();
+            await expect(page.locator("iframe")).toHaveAttribute(
+              "src",
+              FRAME_URL + here,
+            );
+            await expect(newTab(page)).toHaveAttribute("href", NEW_TAB + here);
+            await expect
+              .poll(() => panel(page).boundingBox())
+              .toEqual({ x: 0, y: 0, width: 390, height: 700 });
+            await page.evaluate(() => {
+              document.scrollingElement!.scrollTop += 50;
+            });
+            await navigate(page, next); // while open
+            await expect(page.locator("iframe")).toHaveAttribute(
+              "src",
+              FRAME_URL + next,
+            );
+            await panel(page).focus();
+            await page.keyboard.press("Escape");
+            await expect(panel(page)).toBeHidden();
+            await expect(bubble(page)).toBeFocused();
+            await navigate(page, here === CELO ? "" : CELO);
+          }
+          expect(errors).toEqual([]);
+        });
     });
 
     // A real mouse drag: the browser itself decides which address the drag carries.
